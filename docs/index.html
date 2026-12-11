@@ -1,0 +1,689 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Meet Octopi: a provider-neutral agent harness with a persistent server and a cross-device web workspace. Discover why it exists, who it is for, and how to get started.">
+  <meta name="color-scheme" content="light dark">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Octopi &mdash; Give your agents a real home">
+  <meta property="og:description" content="Your models. Your tools. One persistent workspace. A practical guide to the why, what, who, where, when, and how of Octopi.">
+  <meta property="og:url" content="https://chadhage.github.io/octopi/">
+  <link rel="canonical" href="https://chadhage.github.io/octopi/">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Cstyle%3E:root%7B--cp-accent:%23b11f4b;color:var(--cp-accent)%7D@media(prefers-color-scheme:dark)%7B:root%7B--cp-accent:%23fd8ea1%7D%7D%3C/style%3E%3Cg fill='none' stroke='currentColor' stroke-width='2.8' stroke-linecap='round'%3E%3Cpath d='M10 20v-3a10 10 0 0 1 20 0v3M10 20v6a4 4 0 0 1-8 0M15 22v8a4 4 0 0 1-8 0M25 22v8a4 4 0 0 0 8 0M30 20v6a4 4 0 0 0 8 0M20 24v11'/%3E%3C/g%3E%3Ccircle cx='16' cy='16' r='1.5' fill='currentColor'/%3E%3Ccircle cx='24' cy='16' r='1.5' fill='currentColor'/%3E%3C/svg%3E">
+  <title>Octopi &mdash; Give your agents a real home</title>
+  <script>
+    (() => {
+      const param = new URLSearchParams(window.location.search).get("clawpilotTheme");
+      const theme =
+        param || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+      document.documentElement.setAttribute("data-theme", theme);
+    })();
+  </script>
+  <style>
+    :root {
+      color-scheme: light;
+      --cp-bg: #f7f4ef;
+      --cp-bg-elevated: #fcfbf8;
+      --cp-surface: #ffffff;
+      --cp-surface-soft: #f5f5f5;
+      --cp-border: #dedede;
+      --cp-border-strong: #919191;
+      --cp-text: #242424;
+      --cp-text-muted: #5c5c5c;
+      --cp-text-soft: #6f6f6f;
+      --cp-accent: #b11f4b;
+      --cp-accent-hover: #9a1a41;
+      --cp-accent-soft: rgba(177, 31, 75, 0.08);
+      --cp-accent-fg: #ffffff;
+      --cp-success: #16a34a;
+      --cp-danger: #dc2626;
+      --cp-warning: #f59e0b;
+      --cp-link: #0078d4;
+      --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.12);
+      --cp-overlay: rgba(255, 255, 255, 0.8);
+      --cp-panel: rgba(255, 255, 255, 0.86);
+      --cp-panel-strong: rgba(255, 255, 255, 0.96);
+      --cp-sheen: rgba(255, 255, 255, 0.55);
+      --cp-highlight: rgba(177, 31, 75, 0.12);
+    }
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --cp-bg: #3d3b3a;
+      --cp-bg-elevated: #343231;
+      --cp-surface: #292929;
+      --cp-surface-soft: #2e2e2e;
+      --cp-border: #474747;
+      --cp-border-strong: #5f5f5f;
+      --cp-text: #dedede;
+      --cp-text-muted: #919191;
+      --cp-text-soft: #b0b0b0;
+      --cp-accent: #fd8ea1;
+      --cp-accent-hover: #fb7b91;
+      --cp-accent-soft: rgba(253, 142, 161, 0.14);
+      --cp-accent-fg: #1a1a1a;
+      --cp-success: #4ade80;
+      --cp-danger: #f87171;
+      --cp-warning: #fbbf24;
+      --cp-link: #4da6ff;
+      --cp-shadow: 0 18px 48px rgba(0, 0, 0, 0.32);
+      --cp-overlay: rgba(41, 41, 41, 0.88);
+      --cp-panel: rgba(41, 41, 41, 0.72);
+      --cp-panel-strong: rgba(41, 41, 41, 0.96);
+      --cp-sheen: rgba(255, 255, 255, 0.04);
+      --cp-highlight: rgba(253, 142, 161, 0.12);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scroll-padding-top: 104px; }
+    body {
+      margin: 0; background: var(--cp-bg); color: var(--cp-text);
+      font: 16px/1.7 "Segoe UI", Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, a { -webkit-tap-highlight-color: var(--cp-accent-soft); touch-action: manipulation; }
+    button { font: inherit; cursor: pointer; }
+    a { color: inherit; text-decoration-thickness: 1px; text-underline-offset: 4px; }
+    a:hover { color: var(--cp-accent); }
+    button:focus-visible, a:focus-visible, summary:focus-visible, pre:focus-visible {
+      outline: 3px solid var(--cp-accent); outline-offset: 5px;
+    }
+    ::selection { background: var(--cp-accent); color: var(--cp-accent-fg); }
+    h1, h2, h3, p, figure, blockquote { margin: 0; }
+    h1, h2, h3 { font-weight: 600; line-height: 1.14; letter-spacing: -.045em; }
+    h2 { font-size: clamp(32px, 3.9vw, 52px); }
+    h3 { font-size: 22px; letter-spacing: -.025em; line-height: 1.3; }
+    svg { flex-shrink: 0; }
+    code, pre, .mono { font-family: Consolas, "Courier New", Courier, monospace; }
+    code { font-size: .88em; overflow-wrap: anywhere; }
+    p { text-wrap: pretty; }
+    .container { width: min(1200px, calc(100% - 96px)); margin-inline: auto; }
+    .icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+    .brand-mark { width: 38px; height: 38px; color: var(--cp-accent); }
+    .brand { display: inline-flex; align-items: center; gap: 12px; text-decoration: none; font-size: 28px; font-weight: 700; letter-spacing: -.065em; line-height: 1; }
+    .brand > span > span { color: var(--cp-accent); }
+    .skip-link { position: fixed; top: -80px; left: 16px; z-index: 20; padding: 12px 20px; border-radius: 10px; background: var(--cp-accent); color: var(--cp-accent-fg); }
+    .skip-link:focus { top: 16px; }
+    .site-header { position: sticky; top: 0; z-index: 10; background: var(--cp-bg); border-bottom: 1px solid var(--cp-border); }
+    .header-inner { min-height: 88px; display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+    .site-nav { display: flex; align-items: center; gap: 26px; }
+    .site-nav a { font-size: 13px; font-weight: 600; text-decoration: none; color: var(--cp-text-soft); }
+    .site-nav a:hover, .site-nav a[aria-current="location"] { color: var(--cp-accent); }
+    .header-actions { display: flex; align-items: center; gap: 12px; }
+    .theme-toggle, .menu-toggle { width: 40px; height: 40px; display: inline-flex; align-items: center; justify-content: center; color: var(--cp-text); border: 1px solid var(--cp-border); background: var(--cp-bg-elevated); border-radius: 10px; }
+    .theme-toggle:hover, .menu-toggle:hover { border-color: var(--cp-accent); color: var(--cp-accent); }
+    .theme-toggle .sun, html[data-theme="dark"] .theme-toggle .moon { display: none; }
+    html[data-theme="dark"] .theme-toggle .sun { display: block; }
+    .menu-toggle { display: none; }
+    .button { display: inline-flex; justify-content: center; align-items: center; gap: 10px; padding: 13px 20px; border: 1px solid var(--cp-border); border-radius: 10px; color: var(--cp-text); background: var(--cp-bg-elevated); font-size: 14px; font-weight: 600; text-decoration: none; line-height: 1.4; }
+    .button:hover { color: var(--cp-text); border-color: var(--cp-border-strong); background: var(--cp-surface); }
+    .button.primary { color: var(--cp-accent-fg); background: var(--cp-accent); border-color: var(--cp-accent); }
+    .button.primary:hover { color: var(--cp-accent-fg); background: var(--cp-accent-hover); border-color: var(--cp-accent-hover); }
+    .button.small { padding: 10px 14px; font-size: 12px; }
+    .eyebrow { font-size: 11px; line-height: 1.5; letter-spacing: .13em; font-weight: 650; color: var(--cp-accent); text-transform: uppercase; }
+    .hero { display: grid; grid-template-columns: 1.08fr 1fr; align-items: center; gap: 64px; padding-block: 104px 96px; }
+    .hero h1 { font-size: clamp(48px, 5.7vw, 80px); line-height: 1.04; letter-spacing: -.065em; margin-block: 24px 28px; }
+    .hero h1 span { color: var(--cp-accent); }
+    .hero-copy > p { font-size: 18px; line-height: 1.8; max-width: 540px; color: var(--cp-text-soft); }
+    .hero-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+    .hero-notes { display: flex; gap: 20px; flex-wrap: wrap; color: var(--cp-text-soft); font-size: 11px; margin-top: 28px; }
+    .hero-notes span { display: inline-flex; align-items: center; gap: 6px; }
+    .hero-notes .icon { width: 14px; height: 14px; color: var(--cp-accent); }
+    .blueprint { background: var(--cp-bg-elevated); border: 1px solid var(--cp-border); border-radius: 16px; overflow: hidden; min-width: 0; }
+    .blueprint-heading { padding: 20px 24px; border-bottom: 1px solid var(--cp-border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .blueprint-heading > span { font-size: 10px; letter-spacing: .12em; color: var(--cp-text-soft); }
+    .blueprint-heading > small { font-size: 10px; color: var(--cp-accent); }
+    .diagram { padding: 32px 28px 28px; }
+    .devices { display: flex; align-items: center; justify-content: center; gap: 12px; }
+    .device { display: flex; align-items: center; gap: 7px; padding: 10px 12px; border: 1px solid var(--cp-border); background: var(--cp-surface); border-radius: 10px; font-size: 11px; }
+    .device .icon { width: 16px; height: 16px; color: var(--cp-text-soft); }
+    .connector { height: 28px; width: 1px; background: var(--cp-border-strong); margin-inline: auto; position: relative; }
+    .connector::after { content: ""; position: absolute; width: 5px; height: 5px; background: var(--cp-accent); border-radius: 50%; left: -2px; top: 12px; }
+    .octopi-node { display: flex; align-items: center; gap: 16px; border: 1px solid var(--cp-accent); border-radius: 16px; padding: 22px; background: var(--cp-accent-soft); }
+    .octopi-node .brand-mark { width: 48px; height: 48px; }
+    .octopi-node strong { display: block; font-size: 23px; letter-spacing: -.04em; font-weight: 650; }
+    .octopi-node span { display: block; font-size: 11px; color: var(--cp-text-soft); margin-top: 3px; }
+    .node-label { margin-left: auto; color: var(--cp-accent); }
+    .diagram-branches { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .diagram-card { border: 1px solid var(--cp-border); border-radius: 10px; background: var(--cp-surface); padding: 16px; }
+    .diagram-card > .icon { color: var(--cp-accent); margin-bottom: 8px; }
+    .diagram-card strong { display: block; font-size: 13px; font-weight: 600; }
+    .diagram-card p { margin-top: 6px; color: var(--cp-text-soft); font-size: 11px; line-height: 1.8; }
+    .state-row { display: flex; align-items: center; gap: 8px; font-size: 10px; color: var(--cp-text-soft); margin-top: 24px; justify-content: center; }
+    .state-row .icon { width: 14px; height: 14px; color: var(--cp-accent); }
+    .blueprint figcaption { padding: 14px 20px; font-size: 11px; text-align: center; border-top: 1px solid var(--cp-border); color: var(--cp-text-soft); }
+    .question-strip { display: flex; align-items: center; gap: 28px; padding-block: 24px; border-block: 1px solid var(--cp-border); }
+    .question-strip > span { font-size: 11px; color: var(--cp-text-soft); max-width: 128px; line-height: 1.6; }
+    .question-strip > div { display: flex; justify-content: space-between; gap: 20px; flex: 1; }
+    .question-strip a { display: inline-flex; align-items: center; gap: 8px; text-decoration: none; font-size: 13px; font-weight: 600; }
+    .question-strip a span { color: var(--cp-accent); font: 10px Consolas, "Courier New", Courier, monospace; }
+    .section { padding-block: 104px; border-bottom: 1px solid var(--cp-border); }
+    .section-heading { display: grid; grid-template-columns: 1fr .8fr; align-items: end; gap: 80px; margin-bottom: 48px; }
+    .section-heading h2 { margin-top: 16px; max-width: 640px; }
+    .section-heading > p { color: var(--cp-text-soft); line-height: 1.85; }
+    .cards-three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+    .card { padding: 28px; border: 1px solid var(--cp-border); border-radius: 16px; background: var(--cp-surface); min-width: 0; }
+    .card-number { color: var(--cp-accent); font: 12px Consolas, "Courier New", Courier, monospace; display: block; margin-bottom: 28px; }
+    .card h3 { margin-bottom: 16px; }
+    .card p { color: var(--cp-text-soft); font-size: 14px; line-height: 1.9; }
+    .card-icon { display: inline-flex; padding: 12px; background: var(--cp-accent-soft); color: var(--cp-accent); border-radius: 10px; margin-bottom: 24px; }
+    .card .text-link { margin-top: 24px; }
+    .text-link { display: inline-flex; align-items: center; gap: 8px; color: var(--cp-accent); font-size: 13px; font-weight: 600; text-decoration: none; }
+    .text-link:hover { color: var(--cp-accent-hover); text-decoration: underline; }
+    .text-link .icon { width: 16px; height: 16px; }
+    .idea-note { display: flex; align-items: center; gap: 32px; margin-top: 32px; padding: 32px 36px; border: 1px solid var(--cp-border); border-left: 3px solid var(--cp-accent); border-radius: 0 16px 16px 0; background: var(--cp-bg-elevated); }
+    .idea-note blockquote { font-size: clamp(20px, 2.4vw, 29px); line-height: 1.45; font-weight: 500; letter-spacing: -.035em; }
+    .idea-note > span { margin-left: auto; font-size: 10px; color: var(--cp-text-soft); line-height: 1.8; letter-spacing: .1em; flex-shrink: 0; }
+    .definition { margin-bottom: 36px; max-width: 850px; font-size: 20px; line-height: 1.8; color: var(--cp-text-soft); }
+    .definition strong { color: var(--cp-text); font-weight: 600; }
+    .provider-band { margin-top: 32px; padding: 28px 32px; border: 1px solid var(--cp-border); border-radius: 16px; background: var(--cp-bg-elevated); }
+    .provider-band-heading { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 20px; }
+    .provider-band-heading strong { font-size: 14px; font-weight: 600; }
+    .provider-list { display: flex; flex-wrap: wrap; gap: 8px; }
+    .provider-list span { padding: 7px 12px; border: 1px solid var(--cp-border); border-radius: 10px; font-size: 12px; background: var(--cp-surface); }
+    .provider-band > p { font-size: 12px; color: var(--cp-text-soft); margin-top: 20px; max-width: 880px; line-height: 1.9; }
+    .persona-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+    .persona { display: grid; grid-template-columns: 44px 1fr; gap: 24px; }
+    .persona .card-icon { align-self: start; padding: 12px; margin: 0; }
+    .persona .eyebrow { font-size: 9px; display: block; margin-bottom: 12px; }
+    .persona h3 { font-size: 22px; }
+    .honesty-note { margin-top: 28px; padding-left: 20px; border-left: 2px solid var(--cp-border-strong); color: var(--cp-text-soft); font-size: 13px; line-height: 1.9; }
+    .place-list { border: 1px solid var(--cp-border); border-radius: 16px; overflow: hidden; background: var(--cp-surface); }
+    .place { display: grid; grid-template-columns: 52px 1fr 1.1fr; gap: 24px; align-items: center; padding: 28px 32px; }
+    .place + .place { border-top: 1px solid var(--cp-border); }
+    .place-icon { width: 48px; height: 48px; border: 1px solid var(--cp-border); border-radius: 10px; display: flex; align-items: center; justify-content: center; color: var(--cp-accent); }
+    .place h3 { font-size: 20px; margin-bottom: 8px; }
+    .place code { font-size: 12px; color: var(--cp-text-soft); }
+    .place p { font-size: 14px; color: var(--cp-text-soft); line-height: 1.85; }
+    .site-not-app { display: flex; gap: 16px; margin-top: 24px; padding: 24px 28px; border: 1px solid var(--cp-border); border-radius: 10px; background: var(--cp-accent-soft); }
+    .site-not-app > .icon { color: var(--cp-accent); margin-top: 3px; }
+    .site-not-app strong { display: block; font-size: 14px; margin-bottom: 4px; }
+    .site-not-app p { font-size: 13px; color: var(--cp-text-soft); line-height: 1.85; }
+    .fit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+    .fit-card { padding: 32px; background: var(--cp-surface); border: 1px solid var(--cp-border); border-radius: 16px; }
+    .fit-card:first-child { border-top: 3px solid var(--cp-accent); }
+    .fit-card h3 { margin-bottom: 24px; font-size: 24px; }
+    .fit-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 20px; }
+    .fit-list li { display: flex; align-items: flex-start; gap: 12px; font-size: 14px; line-height: 1.85; color: var(--cp-text-soft); }
+    .fit-list .icon { width: 17px; height: 17px; margin-top: 5px; color: var(--cp-accent); }
+    .fit-card:last-child .fit-list .icon { color: var(--cp-text-soft); }
+    .fit-list strong { font-weight: 600; color: var(--cp-text); }
+    .faq { margin-top: 44px; }
+    .faq > h3 { font-size: 20px; margin-bottom: 20px; }
+    .faq details { border-top: 1px solid var(--cp-border); }
+    .faq details:last-child { border-bottom: 1px solid var(--cp-border); }
+    .faq summary { cursor: pointer; padding: 20px 32px 20px 0; font-size: 15px; font-weight: 600; position: relative; list-style: none; }
+    .faq summary::-webkit-details-marker { display: none; }
+    .faq summary::after { content: "+"; position: absolute; right: 4px; color: var(--cp-accent); font-size: 20px; font-weight: 400; top: 15px; }
+    .faq details[open] summary::after { content: "-"; }
+    .faq details > p { max-width: 950px; padding-bottom: 24px; color: var(--cp-text-soft); font-size: 14px; line-height: 1.9; }
+    .how-grid { display: grid; grid-template-columns: .9fr 1fr; gap: 72px; align-items: start; }
+    .steps { list-style: none; padding: 0; margin: 0; counter-reset: step; }
+    .steps > li { display: grid; grid-template-columns: 36px 1fr; gap: 20px; padding-bottom: 32px; counter-increment: step; }
+    .steps > li::before { content: counter(step, decimal-leading-zero); display: flex; align-items: center; justify-content: center; width: 36px; height: 36px; font: 11px Consolas, "Courier New", Courier, monospace; color: var(--cp-accent); background: var(--cp-accent-soft); border: 1px solid var(--cp-border); border-radius: 10px; }
+    .steps h3 { font-size: 20px; margin: 4px 0 12px; }
+    .steps p { font-size: 14px; color: var(--cp-text-soft); line-height: 1.9; }
+    .steps .text-link { margin-top: 12px; font-size: 12px; }
+    .terminal-panel { position: sticky; top: 116px; min-width: 0; background: var(--cp-surface); border: 1px solid var(--cp-border); border-radius: 16px; overflow: hidden; }
+    .terminal-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--cp-border); background: var(--cp-bg-elevated); }
+    .terminal-heading > span { display: inline-flex; align-items: center; gap: 8px; font-size: 11px; color: var(--cp-text-soft); }
+    .terminal-heading .icon { width: 16px; height: 16px; }
+    .copy-button { display: inline-flex; align-items: center; gap: 7px; font-size: 11px; font-weight: 600; color: var(--cp-accent); border: 1px solid var(--cp-border); background: var(--cp-surface); border-radius: 10px; padding: 8px 10px; }
+    .copy-button:hover { border-color: var(--cp-accent); }
+    .copy-button .icon { width: 14px; height: 14px; }
+    .copy-button:disabled { cursor: wait; }
+    .terminal-panel pre { margin: 0; padding: 28px 24px; overflow-x: auto; font-size: 12px; line-height: 2.2; tab-size: 2; }
+    .terminal-panel code { font-size: inherit; overflow-wrap: normal; }
+    .terminal-note { border-top: 1px solid var(--cp-border); padding: 20px 24px; font-size: 12px; color: var(--cp-text-soft); line-height: 1.85; }
+    .terminal-note strong { color: var(--cp-text); font-weight: 600; }
+    .copy-feedback { font-size: 11px; color: var(--cp-accent); padding: 0 24px; min-height: 24px; }
+    .copy-feedback:not(:empty) { padding-block: 0 16px; }
+    .start-callout { display: flex; align-items: center; justify-content: space-between; gap: 32px; margin-top: 48px; padding: 40px; border: 1px solid var(--cp-border); border-radius: 16px; background: var(--cp-accent-soft); }
+    .start-callout h3 { font-size: 29px; margin-bottom: 12px; }
+    .start-callout p { color: var(--cp-text-soft); font-size: 14px; max-width: 620px; }
+    .start-callout .button { flex-shrink: 0; }
+    .site-footer { padding-block: 40px; }
+    .footer-main { display: flex; align-items: center; justify-content: space-between; gap: 24px; }
+    .footer-main .brand { font-size: 24px; }
+    .footer-main .brand-mark { width: 30px; height: 30px; }
+    .footer-links { display: flex; flex-wrap: wrap; align-items: center; gap: 24px; }
+    .footer-links a { font-size: 12px; text-decoration: none; color: var(--cp-text-soft); }
+    .footer-links a:hover { color: var(--cp-accent); }
+    .footer-note { margin-top: 24px; color: var(--cp-text-soft); font-size: 11px; line-height: 1.85; max-width: 860px; }
+    @media (max-width: 1100px) {
+      .container { width: min(1200px, calc(100% - 64px)); }
+      .site-nav { gap: 18px; }
+      .hero { gap: 36px; padding-block: 80px; }
+      .hero h1 { font-size: clamp(48px, 6vw, 70px); }
+      .hero-copy > p { font-size: 16px; }
+      .hero-actions .button { padding: 12px 16px; font-size: 13px; }
+      .diagram { padding: 28px 20px 24px; }
+      .devices { gap: 8px; }
+      .device { padding: 8px; font-size: 10px; }
+      .section-heading { gap: 48px; }
+      .card { padding: 24px; }
+      .card h3 { font-size: 21px; }
+      .how-grid { gap: 40px; }
+      .header-actions > .button { display: none; }
+    }
+    @media (max-width: 800px) {
+      html { scroll-padding-top: 92px; }
+      .header-inner { min-height: 76px; }
+      .menu-toggle { display: inline-flex; }
+      .site-nav { display: flex; gap: 8px; position: absolute; left: 0; right: 0; top: 100%; background: var(--cp-bg-elevated); border-bottom: 1px solid var(--cp-border); padding: 20px 32px; flex-wrap: wrap; justify-content: center; }
+      .site-nav[data-open="false"] { display: none; }
+      .site-nav a { padding: 8px 12px; font-size: 14px; }
+      .hero { grid-template-columns: 1fr; padding-block: 64px; gap: 48px; }
+      .hero-copy { max-width: 650px; }
+      .hero h1 { font-size: clamp(48px, 8.5vw, 72px); max-width: 600px; }
+      .hero-copy > p { font-size: 18px; }
+      .blueprint { max-width: 580px; width: 100%; }
+      .diagram { padding: 28px; }
+      .devices { gap: 16px; }
+      .device { padding: 12px 16px; font-size: 12px; }
+      .question-strip { display: none; }
+      .section { padding-block: 72px; }
+      .section-heading { grid-template-columns: 1fr; gap: 24px; margin-bottom: 36px; }
+      .section-heading h2 { max-width: 650px; }
+      .section-heading > p { max-width: 650px; }
+      .cards-three { grid-template-columns: 1fr; gap: 16px; }
+      .card-number { margin-bottom: 20px; }
+      .card p { max-width: 600px; }
+      .card-icon { margin-bottom: 20px; }
+      .idea-note { padding: 28px; flex-direction: column; align-items: flex-start; gap: 20px; }
+      .idea-note > span { margin-left: 0; }
+      .idea-note > span br { display: none; }
+      .persona-grid { grid-template-columns: 1fr; }
+      .persona { padding: 28px; }
+      .place { grid-template-columns: 48px 1fr; gap: 16px 24px; padding: 28px; }
+      .place > p { grid-column: 2; }
+      .fit-grid { grid-template-columns: 1fr; gap: 20px; }
+      .how-grid { grid-template-columns: 1fr; gap: 12px; }
+      .terminal-panel { position: static; }
+      .start-callout { padding: 32px; flex-direction: column; align-items: flex-start; gap: 24px; }
+    }
+    @media (max-width: 480px) {
+      .container { width: calc(100% - 40px); }
+      .header-inner { min-height: 72px; gap: 16px; }
+      .brand { font-size: 25px; gap: 9px; }
+      .brand-mark { width: 34px; height: 34px; }
+      .header-actions { gap: 8px; }
+      .theme-toggle, .menu-toggle { width: 36px; height: 36px; }
+      .site-nav { padding: 16px; gap: 4px; }
+      .site-nav a { font-size: 13px; padding: 8px 10px; }
+      .hero { padding-block: 48px 56px; gap: 36px; }
+      .hero .eyebrow { font-size: 9px; letter-spacing: .1em; }
+      .hero h1 { font-size: clamp(42px, 11vw, 54px); margin-block: 20px 24px; }
+      .hero-copy > p { font-size: 16px; }
+      .hero-actions { gap: 10px; margin-top: 28px; }
+      .hero-actions .button { width: 100%; padding: 14px 16px; }
+      .hero-notes { font-size: 10px; gap: 8px 16px; margin-top: 24px; }
+      .blueprint-heading { padding: 16px; gap: 8px; }
+      .blueprint-heading > span, .blueprint-heading > small { font-size: 9px; }
+      .diagram { padding: 24px 16px 20px; }
+      .devices { gap: 6px; }
+      .device { padding: 8px; gap: 5px; font-size: 10px; }
+      .device .icon { width: 14px; height: 14px; }
+      .octopi-node { padding: 20px 16px; gap: 12px; }
+      .octopi-node .brand-mark { width: 38px; height: 38px; }
+      .octopi-node strong { font-size: 22px; }
+      .octopi-node span { font-size: 10px; }
+      .node-label { display: none; }
+      .diagram-card { padding: 14px; }
+      .diagram-card strong { font-size: 12px; }
+      .diagram-card p { font-size: 10px; }
+      .state-row { font-size: 9px; gap: 6px; }
+      .blueprint figcaption { font-size: 10px; }
+      .section { padding-block: 56px; }
+      .section-heading h2 { font-size: 34px; }
+      .section-heading > p { font-size: 15px; }
+      .card { padding: 24px; }
+      .card h3 { font-size: 22px; }
+      .card p { font-size: 14px; }
+      .idea-note { padding: 24px; }
+      .idea-note blockquote { font-size: 23px; }
+      .definition { font-size: 18px; }
+      .provider-band { padding: 24px; }
+      .provider-band-heading { align-items: flex-start; flex-direction: column; gap: 16px; }
+      .provider-list span { font-size: 11px; padding: 6px 10px; }
+      .persona { grid-template-columns: 1fr; gap: 16px; }
+      .persona .card-icon { justify-self: start; }
+      .place { padding: 24px; gap: 16px; grid-template-columns: 40px 1fr; }
+      .place-icon { width: 40px; height: 40px; }
+      .place h3 { font-size: 19px; }
+      .place > p { grid-column: 1 / -1; }
+      .place code { font-size: 11px; }
+      .site-not-app { padding: 20px; gap: 12px; }
+      .fit-card { padding: 24px; }
+      .fit-card h3 { font-size: 23px; }
+      .faq summary { font-size: 14px; }
+      .steps > li { gap: 16px; }
+      .steps p { font-size: 14px; }
+      .terminal-heading { padding: 16px; }
+      .terminal-heading > span { font-size: 10px; }
+      .copy-button { font-size: 10px; }
+      .terminal-panel pre { padding: 24px 16px; font-size: 11px; }
+      .terminal-note { padding: 20px; }
+      .start-callout { padding: 28px; margin-top: 36px; }
+      .start-callout h3 { font-size: 26px; }
+      .start-callout .button { width: 100%; }
+      .footer-main { align-items: flex-start; flex-direction: column; gap: 28px; }
+      .footer-links { gap: 20px; }
+      .footer-note { margin-top: 28px; font-size: 11px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition-duration: .01ms !important; animation-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body id="top">
+  <svg width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute;overflow:hidden">
+    <defs>
+      <symbol id="mark" viewBox="0 0 40 40">
+        <g fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round">
+          <path d="M10 20v-3a10 10 0 0 1 20 0v3M10 20v6a4 4 0 0 1-8 0M15 22v8a4 4 0 0 1-8 0M25 22v8a4 4 0 0 0 8 0M30 20v6a4 4 0 0 0 8 0M20 24v11"/>
+        </g>
+        <circle cx="16" cy="16" r="1.5" fill="currentColor"/><circle cx="24" cy="16" r="1.5" fill="currentColor"/>
+      </symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+      <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6L10 14m-1-9H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+      <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+      <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></symbol>
+      <symbol id="i-tablet" viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+      <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></symbol>
+      <symbol id="i-model" viewBox="0 0 24 24"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 9 8-4.5M12 12 4 7.5m8 4.5v9"/></symbol>
+      <symbol id="i-plug" viewBox="0 0 24 24"><path d="M8 3v5m8-5v5M6 8h12v3a6 6 0 0 1-12 0V8Zm6 9v4"/></symbol>
+      <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8l10-5ZM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
+      <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h.01M7 17.5h.01M12 6.5h5m-5 11h5"/></symbol>
+      <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-3-15-2 18"/></symbol>
+      <symbol id="i-person" viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></symbol>
+      <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="18" rx="2"/><path d="m6 8 4 4-4 4m7 0h5"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 13.2A8.5 8.5 0 0 1 10.8 3.5a8.5 8.5 0 1 0 9.7 9.7Z"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    </defs>
+  </svg>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Octopi home">
+        <svg class="brand-mark" aria-hidden="true"><use href="#mark"/></svg>
+        <span>octopi<span>.</span></span>
+      </a>
+      <nav class="site-nav" id="primary-navigation" data-open="false" aria-label="Primary navigation">
+        <a href="#why">Why</a><a href="#what">What</a><a href="#who">Who</a>
+        <a href="#where">Where</a><a href="#when">When</a><a href="#how">How</a>
+      </nav>
+      <div class="header-actions">
+        <a class="button small" href="https://github.com/chadhage/octopi">GitHub <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+        <button class="theme-toggle" type="button" aria-label="Switch to dark theme" data-theme-toggle>
+          <svg class="icon moon" aria-hidden="true"><use href="#i-moon"/></svg>
+          <svg class="icon sun" aria-hidden="true"><use href="#i-sun"/></svg>
+        </button>
+        <button class="menu-toggle" type="button" aria-label="Toggle navigation" aria-controls="primary-navigation" aria-expanded="false" data-menu-toggle>
+          <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    <div class="container">
+      <section class="hero" aria-labelledby="hero-title">
+        <div class="hero-copy">
+          <span class="eyebrow">The agentic experience starter kit</span>
+          <h1 id="hero-title">Good agents need<br><span>a real home.</span></h1>
+          <p>Octopi connects a reusable agent runtime, a persistent server, and a cross-device web workspace. Bring your models and tools. Keep control of the experience.</p>
+          <div class="hero-actions">
+            <a class="button primary" href="#how">Start building <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+            <a class="button" href="https://github.com/chadhage/octopi">Explore the code <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+          </div>
+          <div class="hero-notes" aria-label="Project principles">
+            <span><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Provider-neutral</span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Self-hostable</span>
+            <span><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg>Built to extend</span>
+          </div>
+        </div>
+        <figure class="blueprint">
+          <div class="blueprint-heading"><span>THE SHAPE OF A WORKSPACE</span><small>Your infrastructure</small></div>
+          <div class="diagram" role="img" aria-label="Desktop, tablet, and phone connect to Octopi. Octopi connects to your model providers and MCP tools, with conversations and approvals stored on your server.">
+            <div class="devices" aria-hidden="true">
+              <span class="device"><svg class="icon"><use href="#i-screen"/></svg>Desktop</span>
+              <span class="device"><svg class="icon"><use href="#i-tablet"/></svg>Tablet</span>
+              <span class="device"><svg class="icon"><use href="#i-phone"/></svg>Phone</span>
+            </div>
+            <div class="connector"></div>
+            <div class="octopi-node" aria-hidden="true">
+              <svg class="brand-mark"><use href="#mark"/></svg>
+              <div><strong>octopi.</strong><span>Runtime + server + web experience</span></div>
+              <svg class="icon node-label"><use href="#i-layers"/></svg>
+            </div>
+            <div class="connector"></div>
+            <div class="diagram-branches" aria-hidden="true">
+              <div class="diagram-card"><svg class="icon"><use href="#i-model"/></svg><strong>Your models</strong><p>Provider adapters<br>Your keys &amp; model IDs</p></div>
+              <div class="diagram-card"><svg class="icon"><use href="#i-plug"/></svg><strong>Your tools &amp; data</strong><p>Remote MCP servers<br>Approval for each call</p></div>
+            </div>
+            <div class="state-row" aria-hidden="true"><svg class="icon"><use href="#i-lock"/></svg>Accounts. Conversations. Preferences. One server.</div>
+          </div>
+          <figcaption>A conversation should follow the person, not the browser tab.</figcaption>
+        </figure>
+      </section>
+      <div class="question-strip" aria-label="Explore the six questions">
+        <span>ONE FRAMEWORK.<br>SIX GOOD QUESTIONS.</span>
+        <div><a href="#why"><span>01</span>Why</a><a href="#what"><span>02</span>What</a><a href="#who"><span>03</span>Who</a><a href="#where"><span>04</span>Where</a><a href="#when"><span>05</span>When</a><a href="#how"><span>06</span>How</a></div>
+      </div>
+
+      <section class="section" id="why" aria-labelledby="why-title">
+        <div class="section-heading">
+          <div><span class="eyebrow">01 / Why Octopi makes sense</span><h2 id="why-title">The model isn't<br>the whole product.</h2></div>
+          <p>A useful agent needs more than a clever prompt. Someone still has to connect the tools, protect the keys, keep the conversation, and build an experience people can return to.</p>
+        </div>
+        <div class="cards-three">
+          <article class="card"><span class="card-number">01 / THE GLUE</span><h3>Less plumbing.<br>More purpose.</h3><p>Start with the runtime, accounts, streaming API, and workspace already connected. Spend your effort on what the agent should do, rather than rebuilding the same surrounding machinery.</p></article>
+          <article class="card"><span class="card-number">02 / THE CHOICE</span><h3>Change the model.<br>Keep the workspace.</h3><p>Select a provider and model per agent. A common backend interface separates your agent experience from a particular API, so adding another provider need not mean another product.</p></article>
+          <article class="card"><span class="card-number">03 / THE EXPERIENCE</span><h3>Beyond the<br>one-off demo.</h3><p>Conversations and active runs live on the server. Close a tab, switch devices, and reopen the same conversation. Bring tool approvals into the experience instead of hiding them in a terminal.</p></article>
+        </div>
+        <div class="idea-note"><blockquote>Don't rebuild the harness every time you build an agent.</blockquote><span>THE IDEA<br>BEHIND OCTOPI</span></div>
+      </section>
+
+      <section class="section" id="what" aria-labelledby="what-title">
+        <div class="section-heading">
+          <div><span class="eyebrow">02 / What Octopi is</span><h2 id="what-title">An agent framework.<br>And its front door.</h2></div>
+          <p>Octopi is a TypeScript starter framework for delivering agentic experiences. It is not a new foundation model, a model subscription, or a hosted chat service.</p>
+        </div>
+        <p class="definition"><strong>A harness is the machinery around an agent:</strong> how it receives instructions, calls tools, streams a response, and carries a conversation. Octopi pairs that runtime with a persistent server and a ready-to-use web experience.</p>
+        <div class="cards-three">
+          <article class="card">
+            <span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></span>
+            <h3>The runtime</h3><p>Typed provider adapters, bounded tool loops, cancellation, transcript checkpoints, and approval hooks. Extend <code>AgentBackend</code> for a different native API or orchestration engine.</p>
+            <a class="text-link" href="https://github.com/chadhage/octopi/blob/master/README.md#framework-api">Explore the framework API <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+          </article>
+          <article class="card">
+            <span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span>
+            <h3>The server</h3><p>Local user accounts, device sessions, SQLite persistence, encrypted provider credentials, and replayable streaming events. Selected MCP tools require an approval for every remote call.</p>
+            <a class="text-link" href="https://github.com/chadhage/octopi/blob/master/README.md#http-api">See the HTTP API <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+          </article>
+          <article class="card">
+            <span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-screen"/></svg></span>
+            <h3>The workspace</h3><p>A responsive web app for configuring models, agents, MCP tools, and preferences. Chat, approve a tool call, manage devices, and export an agent without writing another interface.</p>
+            <a class="text-link" href="#how">Make it your own <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+          </article>
+        </div>
+        <div class="provider-band">
+          <div class="provider-band-heading"><strong>Bring your own intelligence.</strong><span class="eyebrow">Your account. Your model ID.</span></div>
+          <div class="provider-list" aria-label="Model connection options"><span>OpenAI</span><span>GitHub Copilot</span><span>Claude</span><span>Grok</span><span>Muse / BYOK</span></div>
+          <p>The included adapters use OpenAI-compatible Chat Completions, Anthropic Messages, and the GitHub Copilot SDK. Muse and custom BYOK connections must speak a supported protocol; another native API needs an adapter. You supply the credentials and exact model IDs. Copilot also requires your own entitled GitHub account.</p>
+        </div>
+      </section>
+
+      <section class="section" id="who" aria-labelledby="who-title">
+        <div class="section-heading">
+          <div><span class="eyebrow">03 / Who it is for</span><h2 id="who-title">Built for the builders.<br>Useful to everyone else.</h2></div>
+          <p>For the people designing an agentic solution, the people bringing it to life, and the people who just need somewhere dependable to use it.</p>
+        </div>
+        <div class="persona-grid">
+          <article class="card persona"><span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></span><div><span class="eyebrow">The architect</span><h3>Make the experience part of the architecture.</h3><p>Choose the agent's purpose, model, instructions, and tool boundaries. Start with a coherent runtime-to-user path rather than stitching together disconnected demos.</p></div></article>
+          <article class="card persona"><span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></span><div><span class="eyebrow">The engineer</span><h3>Extend the interesting parts.</h3><p>Implement a backend, register trusted tools, or use the authenticated API from another client. Reuse the surrounding server and workspace instead of rebuilding them.</p></div></article>
+          <article class="card persona"><span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></span><div><span class="eyebrow">The operator</span><h3>Keep the deployment in your hands.</h3><p>Run it on infrastructure you control. Provision accounts, manage device sessions, maintain backups, and decide which provider and MCP origins the server may contact.</p></div></article>
+          <article class="card persona"><span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg></span><div><span class="eyebrow">The person using it</span><h3>Pick up where you left off.</h3><p>Use a desktop, tablet, or phone that can reach your server. Keep your conversations, preferences, and pending approvals tied to your account, not to one screen.</p></div></article>
+        </div>
+        <p class="honesty-note">The web workspace and API are included. Native Teams, Slack, email, SMS, and WhatsApp connectors are extension work, not built-in features.</p>
+      </section>
+
+      <section class="section" id="where" aria-labelledby="where-title">
+        <div class="section-heading">
+          <div><span class="eyebrow">04 / Where to use it</span><h2 id="where-title">One server.<br>More places to work.</h2></div>
+          <p>Develop locally, then put the Node server behind HTTPS on a host you control. The interface travels to the browser; the state stays with the server.</p>
+        </div>
+        <div class="place-list">
+          <article class="place"><span class="place-icon"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg></span><div><h3>On your development machine</h3><code>http://localhost:3000</code></div><p>Run the framework and web client locally. Explore the interfaces, configure your first agent, and build against real provider accounts without deploying infrastructure first.</p></article>
+          <article class="place"><span class="place-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span><div><h3>On a private HTTPS host</h3><code>https://your-host.example</code></div><p>Use a VM, container, or other Node-capable host. Add an HTTPS reverse proxy and persistent storage. An intranet or VPN can define who can reach the workspace.</p></article>
+          <article class="place"><span class="place-icon"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg></span><div><h3>On the screen in front of you</h3><code>Browser or installed PWA</code></div><p>Sign in from a desktop, tablet, or phone that can reach that same server. Install the web app where supported. Conversations and model requests still need connectivity.</p></article>
+        </div>
+        <div class="site-not-app"><svg class="icon" aria-hidden="true"><use href="#i-screen"/></svg><div><strong>This microsite is the guide, not the agent server.</strong><p>GitHub Pages hosts this public explanation. Your actual Octopi workspace runs separately on your Node server. This site does not collect API keys, host agents, or expose your private conversations.</p></div></div>
+      </section>
+
+      <section class="section" id="when" aria-labelledby="when-title">
+        <div class="section-heading">
+          <div><span class="eyebrow">05 / When to use it</span><h2 id="when-title">When the agent needs<br>to become an experience.</h2></div>
+          <p>A practical starting point for a server-backed agent workspace. Not a promise that every enterprise or orchestration problem is already solved.</p>
+        </div>
+        <div class="fit-grid">
+          <article class="fit-card"><h3>Octopi makes sense when&hellip;</h3><ul class="fit-list">
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>You want more than a single completion.</strong> The conversation, tools, and user experience need a shared lifecycle.</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>You want provider choice.</strong> Different agents should be able to use different accounts and models.</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>You need explicit control.</strong> You choose the host, allowed endpoints, enabled tools, and approvals.</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span><strong>You want to build on a framework.</strong> A typed runtime, API, and UI are a foundation you intend to extend.</span></li>
+          </ul></article>
+          <article class="fit-card"><h3>Choose differently, or extend it, when&hellip;</h3><ul class="fit-list">
+            <li><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg><span><strong>A small script is enough.</strong> A direct model SDK may be simpler for a one-off request.</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg><span><strong>You need turnkey enterprise features.</strong> Organizational sign-in, account recovery, distributed workers, and billing policies need additional work.</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg><span><strong>You need a native messaging channel today.</strong> Teams, Slack, SMS, and similar connectors are not included.</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg><span><strong>You need fully offline agents.</strong> The PWA caches a public app shell, not conversations or offline model execution.</span></li>
+          </ul></article>
+        </div>
+        <div class="faq">
+          <h3>A few things worth being clear about.</h3>
+          <details><summary>Does Octopi include a model subscription or API credits?</summary><p>No. Bring your own provider account, credential, and supported model ID. The HTTP adapters require an API key. GitHub Copilot requires your own entitled GitHub token. Provider pricing, availability, and limits remain the provider's.</p></details>
+          <details><summary>Is all of my data encrypted?</summary><p>Provider keys and MCP headers are encrypted at rest using AES-256-GCM. Passwords use salted scrypt. Conversations, tool output, and native Copilot transcripts are not encrypted as a whole database. Protect the data directory, retain the original encryption key, and plan your backups.</p></details>
+          <details><summary>Is this a distributed runtime or a sandbox?</summary><p>The current server uses one Node process per SQLite database, not multiple replicas. Server restarts mark interrupted runs as failed instead of replaying tool calls. Tool approval is not a code sandbox: trusted framework tools run with the Node process's privileges. Add external isolation and operational controls for broader deployments.</p></details>
+          <details><summary>Can I export an agent to another harness?</summary><p>You can export credential-free agent JSON or a SKILL.md containing the agent's instructions. Importing JSON requires your own model connection and explicit tool mapping. Another harness must support the format and the necessary model and tools; exports do not automatically deploy code or carry credentials.</p></details>
+        </div>
+      </section>
+
+      <section class="section" id="how" aria-labelledby="how-title">
+        <div class="section-heading">
+          <div><span class="eyebrow">06 / How to use it</span><h2 id="how-title">From a fresh clone<br>to a first conversation.</h2></div>
+          <p>Start locally with Node.js 22.18 or later and npm. No provider is connected until you add your own credentials and model ID.</p>
+        </div>
+        <div class="how-grid">
+          <ol class="steps">
+            <li><div><h3>Give the workspace a home.</h3><p>Clone the repository and run the commands alongside. Setup creates a local account and generates the encryption key. Enter and confirm a password of at least 12 characters; typing is hidden. Wait for the account-created message before starting.</p><a class="text-link" href="https://github.com/chadhage/octopi/blob/master/README.md#quick-start">Read the setup notes <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div></li>
+            <li><div><h3>Connect your intelligence.</h3><p>Open <code>http://localhost:3000</code> and sign in. In <strong>Connections</strong>, choose a provider, enter your own key, and supply its exact default model ID. Custom API and MCP origins must also be allowed by the server operator.</p></div></li>
+            <li><div><h3>Define an agent with a purpose.</h3><p>In <strong>Agents</strong>, set instructions, select a connection and model, and choose enabled tools. For MCP, connect a remote Streamable HTTP server, discover its tools, and explicitly select the ones the agent may use.</p></div></li>
+            <li><div><h3>Use it, then make it yours.</h3><p>Start a conversation and review tool requests before approving them. For another device, host the server behind HTTPS and sign in there. Export instructions, add a backend, or build another API client as your solution grows.</p><a class="text-link" href="https://github.com/chadhage/octopi/blob/master/README.md#self-hosting-and-cross-device-access">Plan your deployment <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div></li>
+          </ol>
+          <div class="terminal-panel">
+            <div class="terminal-heading"><span><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>YOUR TERMINAL / QUICK START</span><button class="copy-button" type="button" data-copy-setup><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span data-copy-label>Copy commands</span></button></div>
+            <pre tabindex="0" aria-label="Octopi setup commands"><code id="setup-commands">git clone https://github.com/chadhage/octopi.git
+cd octopi
+npm ci
+npm run setup -- --username admin
+npm run build
+npm start</code></pre>
+            <p class="copy-feedback" id="copy-feedback" role="status" aria-live="polite"></p>
+            <div class="terminal-note"><strong>Start at http://localhost:3000.</strong><br>There is no shared demo password. Use the account you just created. A first-run missing-environment-file notice and Node 22's experimental SQLite warning are informational.</div>
+          </div>
+        </div>
+        <div class="start-callout"><div><h3>Build the agent. Own the experience.</h3><p>Use Octopi as a starting point, inspect the source, and extend the parts that make your solution different.</p></div><a class="button primary" href="https://github.com/chadhage/octopi">Get the source <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div>
+      </section>
+    </div>
+  </main>
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-main">
+        <a class="brand" href="#top" aria-label="Octopi, back to top"><svg class="brand-mark" aria-hidden="true"><use href="#mark"/></svg><span>octopi<span>.</span></span></a>
+        <nav class="footer-links" aria-label="Project links"><a href="https://github.com/chadhage/octopi">Repository</a><a href="https://github.com/chadhage/octopi/blob/master/README.md">Documentation</a><a href="https://github.com/chadhage/octopi/blob/master/README.md#operational-boundaries">Operational boundaries</a><a href="#top">Back to top</a></nav>
+      </div>
+      <p class="footer-note">An agentic experience starter kit. Provider names identify integrations, not affiliation. This public microsite is hosted on GitHub Pages; your agent workspace and credentials stay on the infrastructure you configure.</p>
+    </div>
+  </footer>
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const themeButton = document.querySelector("[data-theme-toggle]");
+      const menuButton = document.querySelector("[data-menu-toggle]");
+      const navigation = document.getElementById("primary-navigation");
+      const navigationLinks = [...navigation.querySelectorAll("a")];
+      const copyButton = document.querySelector("[data-copy-setup]");
+      const copyLabel = document.querySelector("[data-copy-label]");
+      const copyFeedback = document.getElementById("copy-feedback");
+      let copyTimer;
+
+      function describeTheme() {
+        const next = root.dataset.theme === "dark" ? "light" : "dark";
+        themeButton.setAttribute("aria-label", `Switch to ${next} theme`);
+        themeButton.setAttribute("title", `Switch to ${next} theme`);
+      }
+      describeTheme();
+      themeButton.addEventListener("click", () => {
+        const next = root.dataset.theme === "dark" ? "light" : "dark";
+        root.dataset.theme = next;
+        const url = new URL(window.location.href);
+        url.searchParams.set("clawpilotTheme", next);
+        window.history.replaceState(null, "", url);
+        describeTheme();
+      });
+
+      function setMenu(open) {
+        navigation.dataset.open = String(open);
+        menuButton.setAttribute("aria-expanded", String(open));
+      }
+      menuButton.addEventListener("click", () => setMenu(menuButton.getAttribute("aria-expanded") !== "true"));
+      navigationLinks.forEach(link => link.addEventListener("click", () => setMenu(false)));
+      document.addEventListener("keydown", event => {
+        if (event.key === "Escape" && menuButton.getAttribute("aria-expanded") === "true") {
+          setMenu(false);
+          menuButton.focus();
+        }
+      });
+      window.matchMedia("(min-width: 801px)").addEventListener("change", event => {
+        if (event.matches) setMenu(false);
+      });
+
+      if ("IntersectionObserver" in window) {
+        const observer = new IntersectionObserver(entries => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            navigationLinks.forEach(link => {
+              if (link.hash === `#${entry.target.id}`) link.setAttribute("aria-current", "location");
+              else link.removeAttribute("aria-current");
+            });
+          }
+        }, { rootMargin: "-15% 0px -65% 0px", threshold: 0 });
+        document.querySelectorAll("main .section[id]").forEach(section => observer.observe(section));
+      }
+
+      copyButton.addEventListener("click", async () => {
+        clearTimeout(copyTimer);
+        copyButton.disabled = true;
+        copyFeedback.textContent = "";
+        try {
+          await navigator.clipboard.writeText(document.getElementById("setup-commands").textContent.trim());
+          copyLabel.textContent = "Copied";
+          copyFeedback.textContent = "Setup commands copied. Review them before running.";
+          copyTimer = setTimeout(() => { copyLabel.textContent = "Copy commands"; }, 3000);
+        } catch (error) {
+          copyLabel.textContent = "Copy commands";
+          copyFeedback.textContent = "Clipboard access is unavailable. Select the commands above and copy them manually.";
+          console.warn("Could not copy the Octopi setup commands.", error);
+        } finally {
+          copyButton.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -4,6 +4,9 @@ A provider-neutral agent harness framework with a persistent server and an
 installable, responsive web workspace. Define an agent once and continue its
 conversations from a desktop, tablet, or phone connected to your server.
 
+[Explore the Octopi microsite](https://chadhage.github.io/octopi/) for the why,
+what, who, where, when, and how.
+
 ## Quick start
 
 Requires **Node.js 22.18+** and npm. Node 22 may display an experimental
@@ -277,6 +280,17 @@ setup from generating another `.env` file. Do not copy `.env` into the image.
 - JSON exports describe an agent; `SKILL.md` exports its instructions for hosts
   supporting skills. Neither automatically deploys code or guarantees that a
   different harness has the same model/tools. Review instructions before sharing.
+
+## Project microsite
+
+The public [Octopi microsite](https://chadhage.github.io/octopi/) is a self-contained
+static page in [docs/index.html](./docs/index.html). It explains the project,
+audiences, use cases, boundaries, and getting started. It does not host the Node
+server, collect credentials, or connect to a user's workspace.
+
+GitHub Pages publishes the `master` branch's `/docs` folder. There is no site build
+step or external asset dependency; update the page and push to `master` to publish
+changes. Keep application data and credentials outside this public folder.
 
 ## Validation
 
