@@ -1,0 +1,176 @@
+import { join } from "node:path";
+import type { FastifyBaseLogger } from "fastify";
+import { Harness } from "../core/harness.ts";
+import { connectMcp, mcpToolPrefix } from "../core/mcp.ts";
+import { OpenAIBackend } from "../core/providers/openai.ts";
+import { AnthropicBackend } from "../core/providers/anthropic.ts";
+import { CopilotBackend } from "../core/providers/copilot.ts";
+import type { AgentBackend, RunResult, Tool, ToolCall } from "../core/types.ts";
+import type { ServerConfig } from "./config.ts";
+import { restrictedFetch } from "./config.ts";
+import { HttpError } from "./errors.ts";
+import type { RunRecord, Store } from "./store.ts";
+
+export type BackendFactory = (provider: ReturnType<Store["getProvider"]>, userId: string) => AgentBackend;
+type Approval = {
+  runId: string;
+  expiresAt: number;
+  settle: (approved: boolean) => void;
+};
+
+export class RunManager {
+  readonly store: Store;
+  readonly config: ServerConfig;
+  readonly logger: FastifyBaseLogger;
+  readonly tools: Tool[];
+  readonly backendFactory: BackendFactory;
+  readonly fetch: typeof globalThis.fetch;
+  readonly tasks = new Map<string, { userId: string; controller: AbortController; done: Promise<void> }>();
+  readonly approvals = new Map<string, Approval>();
+  readonly approvalTimeout: number;
+
+  constructor(options: {
+    store: Store; config: ServerConfig; logger: FastifyBaseLogger; tools?: Tool[];
+    backendFactory?: BackendFactory; fetch?: typeof globalThis.fetch; approvalTimeout?: number;
+  }) {
+    this.store = options.store;
+    this.config = options.config;
+    this.logger = options.logger;
+    this.tools = options.tools ?? [];
+    this.fetch = restrictedFetch(options.config.allowedOrigins, options.fetch);
+    this.approvalTimeout = options.approvalTimeout ?? 300_000;
+    this.backendFactory = options.backendFactory ?? ((provider, userId) => {
+      if (provider.protocol === "copilot") {
+        return new CopilotBackend({
+          token: provider.apiKey ?? "",
+          stateDirectory: join(this.config.copilotDirectory, userId),
+          ...(process.env.COPILOT_CLI_PATH ? { cliPath: process.env.COPILOT_CLI_PATH } : {}),
+        });
+      }
+      const settings = {
+        baseUrl: provider.baseUrl,
+        apiKey: provider.apiKey ?? "",
+        fetch: this.fetch,
+      };
+      return provider.protocol === "anthropic" ? new AnthropicBackend(settings) : new OpenAIBackend(settings);
+    });
+    this.store.recoverInterruptedRuns();
+  }
+
+  start(userId: string, conversationId: string, input: string) {
+    const activeForUser = [...this.tasks.values()].filter((task) => task.userId === userId).length;
+    if (activeForUser >= 4) throw new HttpError(429, "At most four runs may be active per user.");
+    const run = this.store.beginRun(userId, conversationId, input);
+    const controller = new AbortController();
+    const done = Promise.resolve().then(() => this.execute(run, controller)).catch((error: unknown) => {
+      this.logger.error({ runId: run.id, err: error }, "Could not persist run outcome");
+    }).finally(() => { this.tasks.delete(run.id); });
+    this.tasks.set(run.id, { userId, controller, done });
+    return run;
+  }
+
+  private async execute(run: RunRecord, controller: AbortController) {
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
+    const connections: Awaited<ReturnType<typeof connectMcp>>[] = [];
+    const secrets: string[] = [];
+    let result: RunResult | undefined;
+    let failure: unknown;
+    try {
+      const agent = this.store.conversation(run.userId, run.conversationId);
+      const provider = this.store.getProvider(run.userId, agent.providerId);
+      if (provider.apiKey) secrets.push(provider.apiKey);
+      const tools = [...this.tools];
+      for (const server of this.store.listMcp(run.userId)) {
+        if (!agent.enabledTools.some((name) => name.startsWith(mcpToolPrefix(server.id)))) continue;
+        const settings = this.store.getMcp(run.userId, server.id);
+        secrets.push(...Object.values(settings.headers));
+        const connection = await connectMcp({ ...settings, fetch: this.fetch, signal });
+        connections.push(connection);
+        tools.push(...connection.tools);
+      }
+      const harness = new Harness({ backend: this.backendFactory(provider, run.userId), tools });
+      result = await harness.run({
+        agent,
+        sessionId: run.conversationId,
+        input: run.input,
+        history: this.store.history(run.conversationId),
+        signal,
+        onCheckpoint: (messages) => this.store.checkpoint(run.id, messages),
+        onEvent: (event) => {
+          if (event.type === "delta") this.store.appendText(run.id, event.text);
+          this.store.appendEvent(run.id, event);
+        },
+        approveTool: (call, tool) => this.approve(run, call, tool, signal),
+      });
+      signal.throwIfAborted();
+    } catch (error) {
+      failure = error;
+    } finally {
+      const closed = await Promise.allSettled(connections.map((connection) => connection.close()));
+      const errors = closed.flatMap((entry) => entry.status === "rejected" ? [entry.reason] : []);
+      if (errors.length) failure = new AggregateError([...(failure ? [failure] : []), ...errors], "MCP cleanup failed.");
+    }
+    if (failure || !result) {
+      let message = failure instanceof Error ? failure.message : "The run failed without a result.";
+      if (signal.aborted) {
+        message = controller.signal.aborted ? "Run cancelled." : "Run timed out after ten minutes.";
+      }
+      for (const secret of secrets) if (secret) message = message.replaceAll(secret, "[redacted]");
+      message = message.slice(0, 2_000);
+      this.logger.warn({ runId: run.id, error: message }, "Agent run did not complete");
+      this.store.finishRun(run, controller.signal.aborted ? "cancelled" : "failed", {
+        type: "error", message, cancelled: controller.signal.aborted,
+      });
+      return;
+    }
+    this.store.finishRun(run, "completed", { type: "completed" }, result.messages);
+  }
+
+  private approve(run: RunRecord, call: ToolCall, tool: Tool, signal: AbortSignal): Promise<boolean> {
+    signal.throwIfAborted();
+    const expiresAt = Date.now() + this.approvalTimeout;
+    const id = this.store.createApproval(run.id, expiresAt);
+    return new Promise((resolve, reject) => {
+      const settle = (approved: boolean) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", onAbort);
+        this.approvals.delete(id);
+        try {
+          this.store.resolveApproval(run.id, id, approved);
+          resolve(approved);
+        } catch (error) { reject(error); }
+      };
+      const onAbort = () => settle(false);
+      const timer = setTimeout(() => settle(false), this.approvalTimeout);
+      this.approvals.set(id, { runId: run.id, expiresAt, settle });
+      signal.addEventListener("abort", onAbort, { once: true });
+      this.store.appendEvent(run.id, {
+        type: "approval-required", approvalId: id, call,
+        displayName: tool.displayName ?? tool.name, expiresAt,
+      });
+    });
+  }
+
+  decide(userId: string, runId: string, approvalId: string, approved: boolean) {
+    this.store.getRun(userId, runId);
+    const approval = this.approvals.get(approvalId);
+    if (!approval || approval.runId !== runId) throw new HttpError(409, "Approval is no longer pending.");
+    if (Date.now() >= approval.expiresAt) {
+      approval.settle(false);
+      throw new HttpError(410, "Approval expired. The tool was not executed.");
+    }
+    approval.settle(approved);
+  }
+
+  cancel(userId: string, runId: string) {
+    this.store.getRun(userId, runId);
+    const task = this.tasks.get(runId);
+    if (!task) throw new HttpError(409, "The run is no longer active.");
+    task.controller.abort(new Error("Run cancelled."));
+  }
+
+  async close() {
+    for (const task of this.tasks.values()) task.controller.abort(new Error("Server is shutting down."));
+    await Promise.all([...this.tasks.values()].map((task) => task.done));
+  }
+}

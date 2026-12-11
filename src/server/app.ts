@@ -1,0 +1,400 @@
+import { existsSync } from "node:fs";
+import type { ServerResponse } from "node:http";
+import Fastify from "fastify";
+import type { FastifyRequest } from "fastify";
+import cookie from "@fastify/cookie";
+import helmet from "@fastify/helmet";
+import rateLimit from "@fastify/rate-limit";
+import staticFiles from "@fastify/static";
+import { randomBytes } from "node:crypto";
+import { z } from "zod";
+import {
+  agentSchema, loginSchema, mcpSchema, newPasswordSchema, preferencesSchema, providerSchema,
+} from "../shared/contracts.ts";
+import type { UserView } from "../shared/contracts.ts";
+import type { Tool } from "../core/types.ts";
+import { connectMcp } from "../core/mcp.ts";
+import { exportAgent, exportSkill } from "../core/exports.ts";
+import { hashPassword, verifyPassword } from "./crypto.ts";
+import { loadConfig, validateEndpoint } from "./config.ts";
+import type { ServerConfig } from "./config.ts";
+import { HttpError } from "./errors.ts";
+import { RunManager } from "./runs.ts";
+import type { BackendFactory } from "./runs.ts";
+import { Store } from "./store.ts";
+
+declare module "fastify" {
+  interface FastifyRequest {
+    user: UserView | null;
+    sessionId: string | null;
+  }
+}
+
+export interface CreateAppOptions {
+  config?: ServerConfig;
+  backendFactory?: BackendFactory;
+  tools?: Tool[];
+  fetch?: typeof globalThis.fetch;
+  logger?: boolean;
+  approvalTimeout?: number;
+}
+
+const resourceParams = z.object({ id: z.string().uuid() });
+const getId = (request: FastifyRequest) => resourceParams.parse(request.params).id;
+function owner(request: FastifyRequest): string {
+  if (!request.user) throw new HttpError(401, "Sign in to continue.");
+  return request.user.id;
+}
+
+export async function createApp(options: CreateAppOptions = {}) {
+  const config = options.config ?? loadConfig();
+  const app = Fastify({
+    logger: options.logger === false ? false : {
+      redact: ["req.headers.authorization", "req.headers.cookie", "res.headers.set-cookie"],
+    },
+    bodyLimit: 256 * 1_024,
+    trustProxy: config.trustProxy,
+    requestTimeout: 30_000,
+  });
+  const store = new Store(config.database, config.encryptionKey);
+  const dummyHash = await hashPassword(randomBytes(32).toString("base64"));
+  const runs = new RunManager({
+    store, config, logger: app.log,
+    ...(options.backendFactory ? { backendFactory: options.backendFactory } : {}),
+    ...(options.tools ? { tools: options.tools } : {}),
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+    ...(options.approvalTimeout ? { approvalTimeout: options.approvalTimeout } : {}),
+  });
+  const streams = new Set<ServerResponse>();
+  const allowedOrigins = new Set([
+    config.publicOrigin,
+    ...(!config.production ? ["http://localhost:5173", "http://127.0.0.1:5173"] : []),
+  ]);
+  if (!config.production) {
+    const publicUrl = new URL(config.publicOrigin);
+    const loopbackHosts = ["localhost", "127.0.0.1"];
+    if (loopbackHosts.includes(publicUrl.hostname)) {
+      for (const hostname of loopbackHosts) {
+        publicUrl.hostname = hostname;
+        allowedOrigins.add(publicUrl.origin);
+      }
+    }
+  }
+  app.decorateRequest("user", null);
+  app.decorateRequest("sessionId", null);
+  await app.register(cookie);
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"], scriptSrc: ["'self'"], styleSrc: ["'self'"],
+        imgSrc: ["'self'", "data:"], connectSrc: ["'self'"], workerSrc: ["'self'"],
+        objectSrc: ["'none'"], frameAncestors: ["'none'"], baseUri: ["'self'"],
+        formAction: ["'self'"], upgradeInsecureRequests: config.production ? [] : null,
+      },
+    },
+    hsts: config.production,
+  });
+  await app.register(rateLimit, { max: 240, timeWindow: "1 minute" });
+
+  app.addHook("onRequest", async (request, reply) => {
+    if (!request.url.startsWith("/api/")) return;
+    reply.header("Cache-Control", "no-store");
+    reply.header("X-Content-Type-Options", "nosniff");
+    if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+      const requestOrigin = request.headers.origin;
+      if (!requestOrigin || !allowedOrigins.has(requestOrigin)) {
+        throw new HttpError(403, "The request origin is not allowed.");
+      }
+    }
+    const token = request.cookies.octopi_session;
+    const session = token ? store.getSession(token) : undefined;
+    if (session) {
+      request.user = { id: session.id, username: session.username };
+      request.sessionId = session.sessionId;
+    }
+    if (!["/api/health", "/api/auth/login"].includes(request.url.split("?")[0] ?? "") && !session) {
+      throw new HttpError(401, "Sign in to continue.");
+    }
+  });
+
+  app.setErrorHandler((error: unknown, request, reply) => {
+    if (error instanceof z.ZodError) {
+      return reply.code(400).send({ error: error.issues.slice(0, 3).map((issue) =>
+        `${issue.path.join(".") || "input"}: ${issue.message}`).join("; ") });
+    }
+    if (error instanceof HttpError) return reply.code(error.statusCode).send({ error: error.message });
+    const status = error instanceof Error && "statusCode" in error && typeof error.statusCode === "number"
+      ? error.statusCode : 500;
+    if (status >= 400 && status < 500) {
+      return reply.code(status).send({ error: error instanceof Error ? error.message : "Invalid request." });
+    }
+    request.log.error({ err: error }, "Request failed");
+    return reply.code(500).send({ error: "The server could not complete the request. Check the server logs." });
+  });
+
+  app.get("/api/health", async () => ({ status: "ok" }));
+  app.post("/api/auth/login", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
+    const input = loginSchema.parse(request.body);
+    const user = store.findUser(input.username);
+    const valid = await verifyPassword(input.password, user?.passwordHash ?? dummyHash);
+    if (!user || !valid) throw new HttpError(401, "Incorrect username or password.");
+    const session = store.createSession(user.id, request.headers["user-agent"] ?? "API client");
+    reply.setCookie("octopi_session", session.token, {
+      httpOnly: true, secure: config.publicOrigin.startsWith("https:"), sameSite: "strict",
+      path: "/", expires: new Date(session.expiresAt),
+    });
+    return { user: { id: user.id, username: user.username } };
+  });
+  app.get("/api/auth/me", async (request) => ({ user: request.user }));
+  app.get("/api/preferences", async (request) => store.getPreferences(owner(request)));
+  app.put("/api/preferences", async (request) => {
+    const input = preferencesSchema.parse(request.body);
+    store.savePreferences(owner(request), input);
+    return input;
+  });
+  app.post("/api/auth/logout", async (request, reply) => {
+    if (request.sessionId) store.deleteSession(owner(request), request.sessionId);
+    reply.clearCookie("octopi_session", { path: "/" });
+    return reply.code(204).send();
+  });
+  app.get("/api/account/sessions", async (request) => ({
+    sessions: store.listSessions(owner(request)).map((session) => ({
+      ...session, current: session.id === request.sessionId,
+    })),
+  }));
+  app.delete("/api/account/sessions/:id", async (request, reply) => {
+    store.deleteSession(owner(request), getId(request));
+    if (getId(request) === request.sessionId) reply.clearCookie("octopi_session", { path: "/" });
+    return reply.code(204).send();
+  });
+  app.post("/api/account/password", { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (request, reply) => {
+    const input = z.object({ currentPassword: z.string().max(1_024), newPassword: newPasswordSchema }).parse(request.body);
+    const user = store.getUser(owner(request));
+    if (!await verifyPassword(input.currentPassword, user.passwordHash)) {
+      throw new HttpError(403, "The current password is incorrect.");
+    }
+    if (!request.sessionId) throw new HttpError(401, "Sign in to continue.");
+    store.changePassword(user.id, await hashPassword(input.newPassword), request.sessionId);
+    return reply.code(204).send();
+  });
+
+  function validateProvider(input: z.infer<typeof providerSchema>) {
+    if ((input.kind === "copilot") !== (input.protocol === "copilot")) {
+      throw new HttpError(400, "The Copilot connection must use the Copilot SDK protocol.");
+    }
+    if (input.protocol !== "copilot") {
+      try { validateEndpoint(input.baseUrl, config.allowedOrigins); }
+      catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "Invalid provider endpoint."); }
+    }
+  }
+  app.get("/api/providers", async (request) => ({ providers: store.listProviders(owner(request)) }));
+  app.post("/api/providers", async (request, reply) => {
+    const input = providerSchema.parse(request.body);
+    validateProvider(input);
+    const id = store.saveProvider(owner(request), input);
+    return reply.code(201).send({ id });
+  });
+  app.put("/api/providers/:id", async (request) => {
+    const input = providerSchema.parse(request.body);
+    validateProvider(input);
+    store.getProvider(owner(request), getId(request));
+    return { id: store.saveProvider(owner(request), input, getId(request)) };
+  });
+  app.delete("/api/providers/:id", async (request, reply) => {
+    store.deleteProvider(owner(request), getId(request));
+    return reply.code(204).send();
+  });
+  app.get("/api/agents", async (request) => ({ agents: store.listAgents(owner(request)) }));
+  app.post("/api/agents", async (request, reply) => {
+    const id = store.saveAgent(owner(request), agentSchema.parse(request.body));
+    return reply.code(201).send({ id });
+  });
+  app.put("/api/agents/:id", async (request) => {
+    store.getAgent(owner(request), getId(request));
+    return { id: store.saveAgent(owner(request), agentSchema.parse(request.body), getId(request)) };
+  });
+  app.delete("/api/agents/:id", async (request, reply) => {
+    store.deleteAgent(owner(request), getId(request));
+    return reply.code(204).send();
+  });
+  app.get("/api/agents/:id/export", async (request, reply) => {
+    const agent = store.getAgent(owner(request), getId(request));
+    const { format } = z.object({ format: z.enum(["json", "skill"]).default("json") }).parse(request.query);
+    if (format === "skill") {
+      return reply.type("text/markdown").header("Content-Disposition", 'attachment; filename="SKILL.md"')
+        .send(exportSkill(agent));
+    }
+    return reply.header("Content-Disposition", 'attachment; filename="agent.octopi.json"').send(exportAgent(agent));
+  });
+  app.get("/api/tools", async () => ({
+    tools: runs.tools.map((tool) => ({
+      name: tool.name, displayName: tool.displayName ?? tool.name, description: tool.description,
+    })),
+  }));
+  app.get("/api/mcp", async (request) => ({ servers: store.listMcp(owner(request)) }));
+  function validateMcp(input: z.infer<typeof mcpSchema>) {
+    try {
+      validateEndpoint(input.url, config.allowedOrigins);
+      if (input.headers) {
+        if (Object.keys(input.headers).length > 32) throw new Error("At most 32 MCP headers are allowed.");
+        for (const name of Object.keys(input.headers)) {
+          if (/^(host|connection|content-length|transfer-encoding|upgrade|proxy-.*)$/i.test(name)) {
+            throw new Error(`The ${name} header is not allowed.`);
+          }
+        }
+        new Headers(input.headers);
+      }
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : "Invalid MCP configuration.");
+    }
+  }
+  app.post("/api/mcp", async (request, reply) => {
+    const input = mcpSchema.parse(request.body);
+    validateMcp(input);
+    return reply.code(201).send({ id: store.saveMcp(owner(request), input) });
+  });
+  app.put("/api/mcp/:id", async (request) => {
+    const input = mcpSchema.parse(request.body);
+    validateMcp(input);
+    store.getMcp(owner(request), getId(request));
+    return { id: store.saveMcp(owner(request), input, getId(request)) };
+  });
+  app.delete("/api/mcp/:id", async (request, reply) => {
+    store.deleteMcp(owner(request), getId(request));
+    return reply.code(204).send();
+  });
+  app.post("/api/mcp/:id/tools", async (request) => {
+    const settings = store.getMcp(owner(request), getId(request));
+    let connection: Awaited<ReturnType<typeof connectMcp>>;
+    try { connection = await connectMcp({ ...settings, fetch: runs.fetch, signal: AbortSignal.timeout(30_000) }); }
+    catch (error) {
+      let message = error instanceof Error ? error.message : "MCP discovery failed.";
+      for (const secret of Object.values(settings.headers)) {
+        if (secret) message = message.replaceAll(secret, "[redacted]");
+      }
+      request.log.warn({ error: message.slice(0, 1_000), serverId: settings.id }, "MCP discovery failed");
+      throw new HttpError(502, "MCP discovery failed. Check the endpoint, allowed origin, authentication, and server logs.");
+    }
+    try {
+      return { tools: connection.tools.map((tool) => ({
+        name: tool.name, displayName: tool.displayName ?? tool.name, description: tool.description,
+      })) };
+    } finally { await connection.close(); }
+  });
+
+  app.get("/api/conversations", async (request) => ({ conversations: store.listConversations(owner(request)) }));
+  app.post("/api/conversations", async (request, reply) => {
+    const { agentId } = z.object({ agentId: z.string().uuid() }).parse(request.body);
+    return reply.code(201).send({ id: store.createConversation(owner(request), agentId) });
+  });
+  app.get("/api/conversations/:id", async (request) => store.conversationDetail(owner(request), getId(request)));
+  app.delete("/api/conversations/:id", async (request, reply) => {
+    store.deleteConversation(owner(request), getId(request));
+    return reply.code(204).send();
+  });
+  app.post("/api/conversations/:id/runs", async (request, reply) => {
+    const { input } = z.object({ input: z.string().trim().min(1).max(32_000) }).parse(request.body);
+    const run = runs.start(owner(request), getId(request), input);
+    return reply.code(202).send({
+      id: run.id, conversationId: run.conversationId,
+      assistantMessageId: run.assistantMessageId, status: run.status,
+    });
+  });
+  app.get("/api/runs/:id", async (request) => {
+    const run = store.getRun(owner(request), getId(request));
+    return {
+      id: run.id, conversationId: run.conversationId,
+      assistantMessageId: run.assistantMessageId, status: run.status,
+    };
+  });
+  app.post("/api/runs/:id/cancel", async (request, reply) => {
+    runs.cancel(owner(request), getId(request));
+    return reply.code(204).send();
+  });
+  app.post("/api/runs/:id/approvals/:approvalId", async (request, reply) => {
+    const { id, approvalId } = resourceParams.extend({ approvalId: z.string().uuid() }).parse(request.params);
+    const { approved } = z.object({ approved: z.boolean() }).parse(request.body);
+    runs.decide(owner(request), id, approvalId, approved);
+    return reply.code(204).send();
+  });
+  app.get("/api/runs/:id/events", async (request, reply) => {
+    const userId = owner(request);
+    const runId = getId(request);
+    store.getRun(userId, runId);
+    let cursor = z.coerce.number().int().min(0).parse(request.headers["last-event-id"] ?? 0);
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store, no-transform",
+      "Connection": "keep-alive",
+      "X-Accel-Buffering": "no",
+      "X-Content-Type-Options": "nosniff",
+    });
+    reply.raw.write(": connected\n\n");
+    streams.add(reply.raw);
+    let backpressure = false;
+    let heartbeat = Date.now();
+    const readEvents = () => {
+      if (backpressure || reply.raw.destroyed) return;
+      if (!store.getSession(request.cookies.octopi_session ?? "")) {
+        reply.raw.write(`data: ${JSON.stringify({ type: "error", message: "Session expired. Sign in again.", cancelled: false })}\n\n`);
+        reply.raw.end();
+        return;
+      }
+      const events = store.events(runId, cursor);
+      for (const entry of events) {
+        cursor = entry.seq;
+        if (!reply.raw.write(`id: ${entry.seq}\ndata: ${JSON.stringify(entry.event)}\n\n`)) {
+          backpressure = true;
+          break;
+        }
+      }
+      if (!events.length) {
+        const run = store.getRun(userId, runId);
+        if (["completed", "failed", "cancelled"].includes(run.status)) {
+          reply.raw.end();
+          return;
+        }
+      }
+      if (Date.now() - heartbeat > 15_000) {
+        reply.raw.write(": heartbeat\n\n");
+        heartbeat = Date.now();
+      }
+    };
+    const poll = () => {
+      try { readEvents(); }
+      catch (error) {
+        request.log.warn({ err: error, runId }, "Run event stream failed");
+        if (!reply.raw.destroyed) {
+          reply.raw.write(`data: ${JSON.stringify({ type: "error", message: "The event stream could not be read. Reload the conversation.", cancelled: false })}\n\n`);
+          reply.raw.end();
+        }
+      }
+    };
+    reply.raw.on("drain", () => { backpressure = false; });
+    const timer = setInterval(poll, 150);
+    reply.raw.on("close", () => { clearInterval(timer); streams.delete(reply.raw); });
+    poll();
+  });
+
+  if (existsSync(config.staticDirectory)) {
+    await app.register(staticFiles, {
+      root: config.staticDirectory,
+      setHeaders: (response, path) => {
+        if (path.endsWith("sw.js") || path.endsWith("index.html")) response.header("Cache-Control", "no-cache");
+      },
+    });
+    app.setNotFoundHandler((request, reply) => {
+      if (request.url.startsWith("/api/") || request.method !== "GET" || !request.headers.accept?.includes("text/html")) {
+        return reply.code(404).send({ error: "Not found." });
+      }
+      return reply.sendFile("index.html");
+    });
+  }
+  app.addHook("preClose", async () => {
+    for (const stream of streams) stream.end();
+    await runs.close();
+  });
+  app.addHook("onClose", async () => { store.close(); });
+  return { app, store, runs };
+}

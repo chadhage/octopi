@@ -1,0 +1,72 @@
+import { resolve } from "node:path";
+import { z } from "zod";
+import { parseEncryptionKey } from "./crypto.ts";
+
+export interface ServerConfig {
+  host: string;
+  port: number;
+  publicOrigin: string;
+  database: string;
+  encryptionKey: Buffer;
+  allowedOrigins: string[];
+  production: boolean;
+  trustProxy: string | false;
+  staticDirectory: string;
+  copilotDirectory: string;
+}
+
+function origin(value: string): string {
+  const url = new URL(value);
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password ||
+    url.search || url.hash || url.pathname !== "/") {
+    throw new Error(`Expected an HTTP(S) origin without a path or credentials: ${value}`);
+  }
+  return url.origin;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
+  const production = env.NODE_ENV === "production";
+  const publicOrigin = origin(env.OCTOPI_PUBLIC_ORIGIN ?? "http://localhost:3000");
+  if (production && !publicOrigin.startsWith("https://")) {
+    throw new Error("Production requires an HTTPS OCTOPI_PUBLIC_ORIGIN.");
+  }
+  const database = env.OCTOPI_DATABASE ? resolve(env.OCTOPI_DATABASE) : resolve("data", "octopi.sqlite");
+  return {
+    host: env.OCTOPI_HOST ?? "127.0.0.1",
+    port: z.coerce.number().int().min(1).max(65_535).parse(env.OCTOPI_PORT ?? 3000),
+    publicOrigin,
+    database,
+    encryptionKey: parseEncryptionKey(env.OCTOPI_ENCRYPTION_KEY ?? ""),
+    allowedOrigins: (env.OCTOPI_ALLOWED_ORIGINS ??
+      "https://api.openai.com,https://api.anthropic.com,https://api.x.ai")
+      .split(",").filter(Boolean).map((value) => origin(value.trim())),
+    production,
+    trustProxy: env.OCTOPI_TRUST_PROXY || false,
+    staticDirectory: resolve("dist", "client"),
+    copilotDirectory: resolve(database, "..", "copilot"),
+  };
+}
+
+export function validateEndpoint(value: string, allowedOrigins: readonly string[]): URL {
+  let url: URL;
+  try { url = new URL(value); } catch { throw new Error("A valid API URL is required."); }
+  if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("Endpoints must be HTTP(S) URLs without credentials, query strings, or fragments.");
+  }
+  if (!allowedOrigins.includes(url.origin)) {
+    throw new Error("Endpoint origin is not allowed. The server operator must add it to OCTOPI_ALLOWED_ORIGINS.");
+  }
+  return url;
+}
+
+export function restrictedFetch(allowedOrigins: readonly string[], implementation = globalThis.fetch): typeof fetch {
+  return (input, init) => {
+    const value = input instanceof Request ? input.url : input.toString();
+    const url = new URL(value);
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password ||
+      !allowedOrigins.includes(url.origin)) {
+      throw new Error("Outbound request blocked by the server's endpoint policy.");
+    }
+    return implementation(input, { ...init, redirect: "error" });
+  };
+}

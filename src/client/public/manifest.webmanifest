@@ -1,0 +1,14 @@
+{
+  "id": "/",
+  "name": "Octopi Agent Workspace",
+  "short_name": "Octopi",
+  "description": "Your private, cross-device agent workspace.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#11151d",
+  "theme_color": "#11151d",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}
