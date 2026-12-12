@@ -5,6 +5,7 @@ import type { AgentView, Preferences, UserView } from "../shared/contracts.ts";
 import { preferencesSchema } from "../shared/contracts.ts";
 import { api, errorMessage, noContent, write } from "./api.ts";
 import { Field } from "./components.tsx";
+import { OperationsPanel } from "./Operations.tsx";
 
 const sessionSchema = z.object({
   id: z.string(), label: z.string(), createdAt: z.number(), expiresAt: z.number(), current: z.boolean(),
@@ -81,6 +82,7 @@ export function AccountPanel({ user, preferences, agents, onPreferences, onSignO
       </div>)}
       <div className="security-note"><ShieldCheck size={16} />Session cookies are HTTP-only. Model keys and MCP credentials are encrypted at rest.</div>
     </section>
+    <OperationsPanel />
     <button className="button secondary" onClick={onSignOut}><LogOut size={16} />Sign out of this device</button>
   </div>;
 }

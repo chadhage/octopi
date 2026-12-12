@@ -22,6 +22,8 @@ import { HttpError } from "./errors.ts";
 import { RunManager } from "./runs.ts";
 import type { BackendFactory } from "./runs.ts";
 import { Store } from "./store.ts";
+import { Connections } from "./connections.ts";
+import { diagnostics, readiness } from "./operations.ts";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -65,6 +67,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.approvalTimeout ? { approvalTimeout: options.approvalTimeout } : {}),
   });
+  const connections = new Connections(store, runs.backendFactory, config.allowedOrigins);
   const streams = new Set<ServerResponse>();
   const allowedOrigins = new Set([
     config.publicOrigin,
@@ -106,13 +109,15 @@ export async function createApp(options: CreateAppOptions = {}) {
         throw new HttpError(403, "The request origin is not allowed.");
       }
     }
+    const pathname = request.url.split("?")[0];
+    if (pathname === "/api/health" || pathname === "/api/ready") return;
     const token = request.cookies.octopi_session;
     const session = token ? store.getSession(token) : undefined;
     if (session) {
       request.user = { id: session.id, username: session.username };
       request.sessionId = session.sessionId;
     }
-    if (!["/api/health", "/api/auth/login"].includes(request.url.split("?")[0] ?? "") && !session) {
+    if (pathname !== "/api/auth/login" && !session) {
       throw new HttpError(401, "Sign in to continue.");
     }
   });
@@ -122,7 +127,9 @@ export async function createApp(options: CreateAppOptions = {}) {
       return reply.code(400).send({ error: error.issues.slice(0, 3).map((issue) =>
         `${issue.path.join(".") || "input"}: ${issue.message}`).join("; ") });
     }
-    if (error instanceof HttpError) return reply.code(error.statusCode).send({ error: error.message });
+    if (error instanceof HttpError) return reply.code(error.statusCode).send({
+      error: error.message, ...(error.code ? { code: error.code } : {}),
+    });
     const status = error instanceof Error && "statusCode" in error && typeof error.statusCode === "number"
       ? error.statusCode : 500;
     if (status >= 400 && status < 500) {
@@ -133,6 +140,14 @@ export async function createApp(options: CreateAppOptions = {}) {
   });
 
   app.get("/api/health", async () => ({ status: "ok" }));
+  app.get("/api/ready", async (_request, reply) => {
+    const result = readiness(store, app.log);
+    return reply.code(result.status === "ready" ? 200 : 503).send(result);
+  });
+  app.get("/api/diagnostics", async (request, reply) => {
+    reply.header("Content-Disposition", 'attachment; filename="octopi-diagnostics.json"');
+    return diagnostics(store, runs, app.log, owner(request));
+  });
   app.post("/api/auth/login", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
     const input = loginSchema.parse(request.body);
     const user = store.findUser(input.username);
@@ -188,6 +203,20 @@ export async function createApp(options: CreateAppOptions = {}) {
     }
   }
   app.get("/api/providers", async (request) => ({ providers: store.listProviders(owner(request)) }));
+  app.get("/api/providers/:id/models", async (request) => connections.models(owner(request), getId(request)));
+  app.get("/api/providers/:id/verification", async (request) => {
+    const provider = store.getProvider(owner(request), getId(request));
+    const { model } = z.object({ model: z.string().trim().min(1).max(200).default(provider.defaultModel) }).parse(request.query);
+    return { verification: store.getConnectionCheck(owner(request), provider.id, model) };
+  });
+  app.post("/api/providers/:id/test", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request) => {
+    const provider = store.getProvider(owner(request), getId(request));
+    const input = z.object({
+      model: z.string().trim().min(1).max(200).default(provider.defaultModel),
+      allowBillableTest: z.literal(true),
+    }).parse(request.body);
+    return connections.test(owner(request), provider.id, input.model);
+  });
   app.post("/api/providers", async (request, reply) => {
     const input = providerSchema.parse(request.body);
     validateProvider(input);
@@ -288,6 +317,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     return reply.code(201).send({ id: store.createConversation(owner(request), agentId) });
   });
   app.get("/api/conversations/:id", async (request) => store.conversationDetail(owner(request), getId(request)));
+  app.get("/api/conversations/:id/runs", async (request) => ({ runs: store.listRuns(owner(request), getId(request)) }));
   app.delete("/api/conversations/:id", async (request, reply) => {
     store.deleteConversation(owner(request), getId(request));
     return reply.code(204).send();
@@ -307,6 +337,10 @@ export async function createApp(options: CreateAppOptions = {}) {
       assistantMessageId: run.assistantMessageId, status: run.status,
     };
   });
+  app.get("/api/runs/:id/trace", async (request) => {
+    const { after } = z.object({ after: z.coerce.number().int().min(0).default(0) }).parse(request.query);
+    return store.trace(owner(request), getId(request), after);
+  });
   app.post("/api/runs/:id/cancel", async (request, reply) => {
     runs.cancel(owner(request), getId(request));
     return reply.code(204).send();
@@ -314,7 +348,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.post("/api/runs/:id/approvals/:approvalId", async (request, reply) => {
     const { id, approvalId } = resourceParams.extend({ approvalId: z.string().uuid() }).parse(request.params);
     const { approved } = z.object({ approved: z.boolean() }).parse(request.body);
-    runs.decide(owner(request), id, approvalId, approved);
+    runs.decide(owner(request), id, approvalId, approved, request.user?.username);
     return reply.code(204).send();
   });
   app.get("/api/runs/:id/events", async (request, reply) => {
@@ -393,6 +427,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   }
   app.addHook("preClose", async () => {
     for (const stream of streams) stream.end();
+    await connections.close();
     await runs.close();
   });
   app.addHook("onClose", async () => { store.close(); });

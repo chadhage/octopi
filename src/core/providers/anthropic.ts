@@ -1,6 +1,6 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { MessageParam } from "@anthropic-ai/sdk/resources/messages";
-import type { AgentBackend, BackendRequest, Message, ToolCall } from "../types.ts";
+import type { AgentBackend, BackendRequest, Message, ModelInfo, ToolCall } from "../types.ts";
 import type { HttpProviderOptions } from "./openai.ts";
 import { parseArguments, runToolLoop } from "./loop.ts";
 
@@ -46,6 +46,15 @@ export class AnthropicBackend implements AgentBackend {
     });
   }
 
+  async listModels(signal: AbortSignal): Promise<ModelInfo[]> {
+    const models: ModelInfo[] = [];
+    for await (const model of this.client.models.list({}, { signal })) {
+      models.push({ id: model.id, label: model.display_name });
+      if (models.length > 1_000) throw new Error("The provider returned more than 1,000 models.");
+    }
+    return models;
+  }
+
   run(request: BackendRequest) {
     return runToolLoop(request, async (messages, onText) => {
       const stream = this.client.messages.stream({
@@ -63,6 +72,9 @@ export class AnthropicBackend implements AgentBackend {
       }, { signal: request.signal });
       stream.on("text", onText);
       const message = await stream.finalMessage();
+      request.emit({ type: "usage", usage: {
+        inputTokens: message.usage.input_tokens, outputTokens: message.usage.output_tokens,
+      } });
       if (message.stop_reason !== "end_turn" && message.stop_reason !== "tool_use") {
         throw new Error(`Claude generation stopped: ${message.stop_reason ?? "unknown reason"}.`);
       }

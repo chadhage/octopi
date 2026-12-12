@@ -1,12 +1,13 @@
 import OpenAI from "openai";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
-import type { AgentBackend, BackendRequest, Message, ToolCall } from "../types.ts";
+import type { AgentBackend, BackendRequest, Message, ModelInfo, TokenUsage, ToolCall } from "../types.ts";
 import { parseArguments, runToolLoop } from "./loop.ts";
 
 export interface HttpProviderOptions {
   baseUrl: string;
   apiKey: string;
   fetch?: typeof globalThis.fetch;
+  includeUsage?: boolean;
 }
 
 function toMessage(message: Message): ChatCompletionMessageParam {
@@ -29,9 +30,11 @@ function toMessage(message: Message): ChatCompletionMessageParam {
 
 export class OpenAIBackend implements AgentBackend {
   readonly client: OpenAI;
+  readonly includeUsage: boolean;
 
   constructor(options: HttpProviderOptions) {
     if (!options.apiKey.trim()) throw new Error("Configure an API key for this model connection before running an agent.");
+    this.includeUsage = options.includeUsage ?? false;
     this.client = new OpenAI({
       apiKey: options.apiKey,
       adminAPIKey: null,
@@ -46,12 +49,22 @@ export class OpenAIBackend implements AgentBackend {
     });
   }
 
+  async listModels(signal: AbortSignal): Promise<ModelInfo[]> {
+    const models: ModelInfo[] = [];
+    for await (const model of this.client.models.list({ signal })) {
+      models.push({ id: model.id, label: model.id });
+      if (models.length > 1_000) throw new Error("The provider returned more than 1,000 models.");
+    }
+    return models;
+  }
+
   run(request: BackendRequest) {
     return runToolLoop(request, async (messages, onText) => {
       const stream = await this.client.chat.completions.create({
         model: request.agent.model,
         messages: [{ role: "system", content: request.agent.instructions }, ...messages.map(toMessage)],
         stream: true,
+        ...(this.includeUsage ? { stream_options: { include_usage: true } } : {}),
         ...(request.tools.length ? {
           tools: request.tools.map((tool) => ({
             type: "function" as const,
@@ -61,7 +74,9 @@ export class OpenAIBackend implements AgentBackend {
       }, { signal: request.signal });
       const pending = new Map<number, { id: string; name: string; arguments: string }>();
       let finish: string | null = null;
+      let usage: TokenUsage | undefined;
       for await (const chunk of stream) {
+        if (chunk.usage) usage = { inputTokens: chunk.usage.prompt_tokens, outputTokens: chunk.usage.completion_tokens };
         const choice = chunk.choices[0];
         if (!choice) continue;
         if (choice.delta.content) onText(choice.delta.content);
@@ -76,6 +91,7 @@ export class OpenAIBackend implements AgentBackend {
           pending.set(delta.index, call);
         }
       }
+      if (usage) request.emit({ type: "usage", usage });
       if (finish !== "stop" && finish !== "tool_calls") {
         throw new Error(finish ? `Model generation stopped: ${finish}.` : "The model stream ended prematurely.");
       }

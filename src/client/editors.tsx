@@ -7,6 +7,7 @@ import type {
 } from "../shared/contracts.ts";
 import { Field, Modal } from "./components.tsx";
 import { errorMessage } from "./api.ts";
+import { agentTemplates } from "../shared/templates.ts";
 
 type ProviderKind = ProviderInput["kind"];
 const presets: Record<ProviderKind, { label: string; protocol: ProviderInput["protocol"]; baseUrl: string }> = {
@@ -24,10 +25,11 @@ function SaveButton({ saving }: { saving: boolean }) {
   </button>;
 }
 
-export function ProviderEditor({ initial, onSave, onClose }: {
+export function ProviderEditor({ initial, onSave, onClose, embedded = false }: {
   initial?: ProviderView;
   onSave: (input: ProviderInput, id?: string) => Promise<void>;
   onClose: () => void;
+  embedded?: boolean;
 }) {
   const [kind, setKind] = useState<ProviderKind>(initial?.kind ?? "openai");
   const [name, setName] = useState(initial?.name ?? "OpenAI");
@@ -45,12 +47,11 @@ export function ProviderEditor({ initial, onSave, onClose }: {
         name, kind, protocol, baseUrl, defaultModel: model,
         ...(clearKey ? { apiKey: null } : key ? { apiKey: key } : {}),
       }, initial?.id);
-      onClose();
+      if (!embedded) onClose();
     } catch (failure) { setError(errorMessage(failure)); }
     finally { setSaving(false); }
   }
-  return <Modal title={initial ? "Edit model connection" : "Connect a model"} onClose={onClose}>
-    <form onSubmit={(event) => { void submit(event); }} className="form-stack">
+  const form = <form onSubmit={(event) => { void submit(event); }} className="form-stack">
       <Field label="Provider"><select value={kind} onChange={(event) => {
         const selected = z.enum(["openai", "copilot", "claude", "grok", "muse", "byok"]).parse(event.target.value);
         setKind(selected); setName(presets[selected].label); setProtocol(presets[selected].protocol);
@@ -78,16 +79,18 @@ export function ProviderEditor({ initial, onSave, onClose }: {
       <p className="security-note"><ShieldCheck size={16} />Credentials belong to your account, not to an agent package.</p>
       {error && <p role="alert" className="form-error">{error}</p>}
       <div className="form-actions"><button type="button" className="button secondary" onClick={onClose}>Cancel</button><SaveButton saving={saving} /></div>
-    </form>
-  </Modal>;
+    </form>;
+  return embedded ? form : <Modal title={initial ? "Edit model connection" : "Connect a model"} onClose={onClose}>{form}</Modal>;
 }
 
-export function AgentEditor({ initial, providers, tools, onSave, onClose }: {
+export function AgentEditor({ initial, providers, tools, onSave, onClose, embedded = false, fixedConnection = false }: {
   initial?: AgentView | AgentInput;
   providers: ProviderView[];
   tools: ToolView[];
   onSave: (input: AgentInput, id?: string) => Promise<void>;
   onClose: () => void;
+  embedded?: boolean;
+  fixedConnection?: boolean;
 }) {
   const [name, setName] = useState(initial?.name ?? "");
   const [description, setDescription] = useState(initial?.description ?? "");
@@ -107,15 +110,21 @@ export function AgentEditor({ initial, providers, tools, onSave, onClose }: {
     event.preventDefault(); setSaving(true); setError("");
     try {
       await onSave({ name, description, instructions, providerId, model, maxSteps, enabledTools }, existingId);
-      onClose();
+      if (!embedded) onClose();
     } catch (failure) { setError(errorMessage(failure)); }
     finally { setSaving(false); }
   }
-  return <Modal title={existingId ? "Edit agent" : "Create an agent"} onClose={onClose}>
-    <form className="form-stack" onSubmit={(event) => { void submit(event); }}>
+  const form = <form className="form-stack" onSubmit={(event) => { void submit(event); }}>
+      {!existingId && <Field label="Starter template" hint="Optional. Choosing a template replaces the name, description, and instructions. It does not enable any tools.">
+        <select defaultValue="" onChange={(event) => {
+          const template = agentTemplates.find((item) => item.id === event.target.value);
+          if (template) { setName(template.name); setDescription(template.description); setInstructions(template.instructions); }
+        }}><option value="">Custom agent / keep current draft</option>{agentTemplates.map((template) =>
+          <option value={template.id} key={template.id}>{template.name}</option>)}</select>
+      </Field>}
       <div className="form-grid">
         <Field label="Agent name"><input autoFocus required maxLength={80} placeholder="Research companion" value={name} onChange={(event) => setName(event.target.value)} /></Field>
-        <Field label="Model connection"><select required value={providerId} onChange={(event) => {
+        <Field label="Model connection"><select required value={providerId} disabled={fixedConnection} onChange={(event) => {
           setProviderId(event.target.value);
           setModel(providers.find((provider) => provider.id === event.target.value)?.defaultModel ?? "");
         }}><option value="" disabled>Select a connection</option>{providers.map((provider) =>
@@ -124,7 +133,7 @@ export function AgentEditor({ initial, providers, tools, onSave, onClose }: {
       <Field label="Description"><input maxLength={500} placeholder="What this agent helps you do" value={description} onChange={(event) => setDescription(event.target.value)} /></Field>
       <Field label="Instructions" hint="Define the agent's purpose, behavior, and boundaries."><textarea required rows={7} maxLength={32_000}
         placeholder="You help users..." value={instructions} onChange={(event) => setInstructions(event.target.value)} /></Field>
-      <div className="form-grid"><Field label="Model ID"><input required maxLength={200} value={model} onChange={(event) => setModel(event.target.value)} /></Field>
+      <div className="form-grid"><Field label="Model ID"><input required maxLength={200} value={model} readOnly={fixedConnection} onChange={(event) => setModel(event.target.value)} /></Field>
         <Field label="Maximum model steps"><input required type="number" min={1} max={32} value={maxSteps} onChange={(event) => setMaxSteps(event.target.valueAsNumber)} /></Field></div>
       <fieldset className="tool-fieldset"><legend>Enabled tools</legend><p className="muted small">Only selected tools are exposed. Every remote MCP call requires approval.</p>
         {available.length ? available.map((tool) => <label className="tool-choice" key={tool.name}>
@@ -136,8 +145,8 @@ export function AgentEditor({ initial, providers, tools, onSave, onClose }: {
       <p className="muted small">Changes apply to new conversations. Existing conversations retain their agent configuration.</p>
       {error && <p role="alert" className="form-error">{error}</p>}
       <div className="form-actions"><button className="button secondary" type="button" onClick={onClose}>Cancel</button><SaveButton saving={saving} /></div>
-    </form>
-  </Modal>;
+    </form>;
+  return embedded ? form : <Modal title={existingId ? "Edit agent" : "Create an agent"} onClose={onClose}>{form}</Modal>;
 }
 
 export function McpEditor({ initial, onSave, onClose }: {

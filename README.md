@@ -33,10 +33,17 @@ The experimental SQLite warning is also informational, not a setup failure.
 If startup reports a missing encryption key after a rejected password, rerun
 setup and complete both password prompts successfully.
 
-1. In **Connections**, add your provider, API key, and exact default model ID.
-2. In **Agents**, define instructions and select the connection/model.
+1. Choose **Guided setup** on the home screen to check server readiness, save a
+   connection, discover models where supported, and explicitly verify a test reply.
+2. Choose an optional starter template or write your own instructions. Review
+   the configuration; templates never include credentials or enable tools.
 3. Start a conversation. Optionally connect an MCP server, discover its tools,
    and explicitly enable selected tools on the agent.
+
+The advanced **Connections** and **Agents** editors remain available. A saved key
+is not a verified connection. Sending a verification message is optional outside
+the guided flow, requires an explicit authorization checkbox, and may incur
+provider charges. No model tests run automatically.
 
 There are no seeded agents, shared provider credentials, or public registration.
 Create additional accounts by running setup again with a different username.
@@ -58,6 +65,10 @@ Open http://localhost:5173. Vite proxies `/api` to port 3000.
   model/tool loops, cancellation, transcript checkpoints, and custom tools.
 - **Provider adapters:** OpenAI-compatible Chat Completions, Anthropic Messages,
   and GitHub Copilot SDK.
+- **Connection verification:** optional model catalogs, explicit inference
+  smoke tests with tools disabled, actionable failure codes, and verification
+  tied to the exact saved configuration/model. Editing a connection invalidates
+  old checks; catalog discovery alone never marks inference as verified.
 - **Server:** local accounts, HTTP-only device sessions, per-user ownership,
   SQLite persistence, encrypted credentials, authenticated APIs, and replayable
   server-sent events.
@@ -70,6 +81,13 @@ Open http://localhost:5173. Vite proxies `/api` to port 3000.
 - **Workspace:** agent/provider/MCP editors, chat, approval controls, password
   changes, revocable device sessions, and server-stored appearance/default-agent
   preferences.
+- **Guided onboarding:** readiness checks, repairable connection setup,
+  model verification, opt-in templates, and creation of a first conversation.
+- **Run inspector:** persistent event timelines, tool arguments/results, approval
+  actors, error codes, elapsed time, time to first text, and provider-reported
+  usage. Unknown legacy timestamps and unreported usage are not replaced with zeros.
+- **Operations:** transactional schema upgrades, a public database-readiness
+  check, owner-scoped diagnostic downloads, and a consistent SQLite backup command.
 - **Portable exports:** credential-free agent JSON and `SKILL.md`; JSON import
   requires your own provider selection and tool mapping.
 - **PWA:** install from a supporting browser over HTTPS (or localhost). Only the
@@ -143,6 +161,13 @@ Supply a stable `sessionId` for a conversation; Copilot uses it to resume its
 native session and rejects missing native history rather than silently dropping
 context. `signal`, `onCheckpoint`, and `approveTool` are optional runtime hooks.
 Tools marked `requiresApproval` are denied when no approval hook is supplied.
+Backends may implement `listModels(signal)` for catalog discovery and emit one
+`usage` event per model request. The harness aggregates reported input/output
+tokens in `result.usage`; absence means unknown, not zero. OpenAI streaming usage
+can be requested with `includeUsage: true` when the endpoint supports it; the
+server enables this for the OpenAI preset without imposing that option on custom
+compatible APIs. Usage reports can be incomplete, and Octopi does not infer a
+billing price from them.
 
 Implement `AgentBackend.run(request)` to add a model provider or orchestration
 engine. It receives the selected agent, history, enabled tools, abort signal,
@@ -180,16 +205,23 @@ domains are not aliases. Production always requires the exact public origin.
 | `GET /api/account/sessions`, `DELETE /api/account/sessions/:id` | Device sessions |
 | `POST /api/account/password` | Change password and revoke other devices |
 | `GET/POST /api/providers`, `PUT/DELETE /api/providers/:id` | Model connections |
+| `GET /api/providers/:id/models` | Discover a catalog where supported; otherwise an explicit unsupported response |
+| `GET /api/providers/:id/verification?model=...` | Current check for the exact saved configuration/model |
+| `POST /api/providers/:id/test` | Explicit inference test with `{ "allowBillableTest": true, "model": "..." }` |
 | `GET/POST /api/agents`, `PUT/DELETE /api/agents/:id` | Agent definitions |
 | `GET /api/agents/:id/export?format=json\|skill` | Portable export |
 | `GET/POST /api/mcp`, `PUT/DELETE /api/mcp/:id` | Remote MCP connections |
 | `POST /api/mcp/:id/tools`, `GET /api/tools` | MCP discovery / installed tools |
 | `GET/POST /api/conversations`, `GET/DELETE /api/conversations/:id` | Conversations |
+| `GET /api/conversations/:id/runs` | Most recent 50 runs, including completed/failed runs |
 | `POST /api/conversations/:id/runs` | Start a turn; returns HTTP 202 and a run ID |
 | `GET /api/runs/:id`, `GET /api/runs/:id/events` | Status and streaming events |
+| `GET /api/runs/:id/trace?after=0` | Owner-only paginated timeline, timestamps, usage, and failures |
 | `POST /api/runs/:id/approvals/:approvalId` | Approve/deny with `{ "approved": true }` |
 | `POST /api/runs/:id/cancel` | Cancel a run |
 | `GET /api/health` | Public liveness |
+| `GET /api/ready` | Public minimal database/schema/write readiness; HTTP 503 when unavailable |
+| `GET /api/diagnostics` | Authenticated allowlisted operational metadata and your account's counts |
 
 SSE events have numeric IDs. Reconnect with `Last-Event-ID` to resume after a
 cursor. Terminal events are `completed` or `error`; errors are not disguised as
@@ -203,6 +235,14 @@ conversation. Editing an agent affects new conversations. Credential updates
 apply to future runs; credential values are never returned by configuration APIs.
 Changing an endpoint origin requires explicitly re-entering or clearing its
 credential.
+
+Open **Run history** in a conversation to inspect previous runs after a reload.
+Trace pages contain up to 100 non-text-delta events and a `nextCursor`; full text
+remains in the conversation. These traces can contain private tool inputs and
+outputs and are not intended as shareable diagnostics. Timing includes preparation
+and approval waits, not just model latency. The separate diagnostic download in
+**Account & preferences** excludes credentials, headers, session tokens, filesystem
+paths, prompts, and tool outputs by construction.
 
 ## Self-hosting and cross-device access
 
@@ -281,10 +321,54 @@ setup from generating another `.env` file. Do not copy `.env` into the image.
   supporting skills. Neither automatically deploys code or guarantees that a
   different harness has the same model/tools. Review instructions before sharing.
 
+### Upgrades, backups, and restore
+
+Schema upgrades run transactionally when the database opens. Legacy accounts,
+credentials, sessions, and conversation history are retained. The server refuses
+a schema newer than it supports; it does not attempt a downgrade. Make a backup
+before applying a new release:
+
+```powershell
+npm run db:backup
+```
+
+This uses SQLite's online backup API, including committed WAL changes, while the
+server can remain running. By default the snapshot goes into a `backups` folder
+beside the database, within the ignored data directory. `--output` can select
+another filename; existing files are never overwritten. In a configured container,
+the compiled command is `node dist/server/backup.js`.
+
+**A database backup is private, not a diagnostic report.** It contains conversation
+data and encrypted credentials. Keep it out of source control, restrict its OS
+permissions/Windows ACLs, and keep the original encryption key separately. Native
+Copilot state is not included; back up its sibling `copilot` directory separately
+with the server stopped when native-session continuity is needed.
+
+To restore without overwriting the live data:
+
+1. Stop the Octopi server and keep the current data directory intact.
+2. Copy the chosen SQLite snapshot into a **new, empty data directory**. Do not
+   copy stale `-wal` or `-shm` sidecars alongside a standalone snapshot.
+3. Set `OCTOPI_DATABASE` to that restored file and retain the **original**
+   `OCTOPI_ENCRYPTION_KEY`. Restore the matching sibling `copilot` directory if
+   you also backed up native sessions.
+4. Start the compatible release, check `/api/ready`, sign in, and verify history
+   before retiring the original data. To roll back a release, use its pre-upgrade
+   snapshot; do not point old binaries at a newly migrated database.
+
+For health checks, `/api/health` only establishes liveness; `/api/ready` checks
+the supported schema and a rolled-back database write. Readiness does not contact
+providers or promise that their credentials/models work. Diagnostic downloads
+contain your account's counts, runtime versions, schema/readiness, and default
+limits, never the private configuration or conversation contents.
+
 ## Project microsite
 
-The public [Octopi microsite](https://chadhage.github.io/octopi/) is a self-contained
-static page in [docs/index.html](./docs/index.html). It explains the project,
+The public [Octopi microsite](https://chadhage.github.io/octopi/) is a dependency-free
+static page in [docs/index.html](./docs/index.html), with local
+[theme](./docs/theme.js) and [interaction](./docs/site.js) scripts. Theme detection
+runs first, before styles and other JavaScript. No microsite build step is needed.
+It explains the project,
 audiences, use cases, boundaries, and getting started. It does not host the Node
 server, collect credentials, or connect to a user's workspace.
 
@@ -296,8 +380,11 @@ changes. Keep application data and credentials outside this public folder.
 
 ```powershell
 npm test
+npm run test:web
+npm run test:coverage
 npm run typecheck
 npm run build
+npm run test:e2e
 ```
 
 Tests exercise provider protocol streams using local fixtures, real local MCP
@@ -305,6 +392,50 @@ transport, approval denial/expiration, cancellation, account isolation,
 credential redaction, event replay, and restart/device persistence. They do not
 require keys or make paid model calls. Live provider connectivity still depends
 on your credentials, entitlement, model ID, and endpoint availability.
+
+Browser tests start a separate clean in-memory server for every journey, use
+only local model/MCP fixtures, and preserve production request limits. They cover
+both loopback addresses, incorrect credentials, guided connection repair and
+verification, opt-in templates, streaming, a second phone-sized session, approval
+and denial, cancellation, reload persistence, run inspection, and diagnostic
+downloads. Windows uses an installed Microsoft Edge; Linux/macOS need Playwright's
+Chromium (`npx playwright install chromium`). No real provider credentials are
+used or requested by the automated suite.
+
+`npm test` runs the native Node runtime/API/CLI suite. `npm run test:web` runs
+React DOM, PWA service-worker, and microsite interaction tests. The SDK and HTTP
+boundaries use isolated fixtures, not a logged-in host account.
+
+`npm run test:coverage` requires **85% lines, branches, and functions independently
+in each product area**:
+
+| Area | Measured source |
+| --- | --- |
+| Runtime/API/CLI | Core SDK, provider adapters, server, setup/backup entry points, and shared runtime contracts |
+| React UI/PWA | Every client TypeScript/JavaScript module, service worker, and shared agent templates |
+| Microsite | Both JavaScript files actually loaded by the public guide |
+
+Runtime coverage uses Node's V8/LCOV reporter, excluding tests from product
+totals. An executable-source inventory fails the gate if a runtime module was
+not instrumented. Type-only modules are excluded only when Node's TypeScript
+transform emits no executable code. Web coverage uses Vitest/V8 with explicit
+all-source includes, so unexecuted modules count against coverage. The three
+scopes are disjoint; a high score in one cannot conceal a shortfall in another.
+HTML, CSS, and static assets are checked in browser journeys rather than assigned
+misleading JavaScript percentages.
+
+Reports are written to the ignored `coverage` directory: `summary.json` has
+per-area counters and gate failures, `node/lcov.info` and `node/tests.log` contain
+native results, and `web/index.html`, `web/coverage-final.json`, and
+`web/lcov.info` contain detailed web results. Coverage is a regression signal,
+not proof that live provider credentials, entitlement, or billing work.
+
+The [CI workflow](./.github/workflows/ci.yml) runs type checks, all three coverage
+gates, and a production build on Node 22.18 and Node 24, plus Chromium browser
+journeys for the workspace and microsite. It uploads coverage reports for each
+runtime.
+GitHub runs these gates when the workflow is pushed; failure artifacts contain
+only isolated test-fixture data. CI never sends paid model calls.
 
 Source layout:
 

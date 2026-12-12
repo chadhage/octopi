@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Harness } from "../src/core/harness.ts";
+import { Harness, exportAgent, exportSkill } from "../src/core/index.ts";
 import { runToolLoop } from "../src/core/providers/loop.ts";
-import { exportAgent, exportSkill } from "../src/core/exports.ts";
 import type { HarnessEvent, Tool } from "../src/core/types.ts";
 import { agent } from "./fixtures.ts";
 
@@ -95,4 +94,19 @@ test("portable exports use an allowlist and escape frontmatter metadata", () => 
   assert.ok(!portable.includes("private-provider"));
   assert.match(exportSkill(definition), /description: "Useful\\n---\\napiKey: \\"injected\\""/);
   assert.equal(exportSkill(definition).split("\n").filter((line) => line === "---").length, 2);
+});
+
+test("reported usage is aggregated without inventing counts for silent backends", async () => {
+  const events: HarnessEvent[] = [];
+  const harness = new Harness({ backend: { run: async (input) => {
+    input.emit({ type: "usage", usage: { inputTokens: 10, outputTokens: 2 } });
+    input.emit({ type: "usage", usage: { inputTokens: 6, outputTokens: 3 } });
+    return { text: "Done.", messages: input.messages };
+  } } });
+  const result = await harness.run({ agent, input: "Hello", onEvent: (event) => events.push(event) });
+  assert.deepEqual(result.usage, { inputTokens: 16, outputTokens: 5 });
+  assert.equal(events.filter((event) => event.type === "usage").length, 2);
+  const silent = await new Harness({ backend: { run: async (input) => ({ text: "Done.", messages: input.messages }) } })
+    .run({ agent, input: "Hello" });
+  assert.equal(silent.usage, undefined);
 });

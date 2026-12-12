@@ -1,0 +1,177 @@
+import { expect, test } from "./fixtures.ts";
+import type { APIRequestContext, Page } from "@playwright/test";
+import { z } from "zod";
+import { agent } from "../fixtures.ts";
+
+const username = "browser-test";
+const password = "Local-fixture-password-123!";
+const apiKey = "local-fixture-key-not-a-real-credential";
+const fixtureSchema = z.object({ modelBaseUrl: z.string(), mcpUrl: z.string(), toolExecutions: z.number() });
+const idSchema = z.object({ id: z.string() });
+
+async function login(page: Page, address = "/") {
+  await page.goto(address);
+  await page.getByLabel("Username", { exact: true }).fill(username);
+  await page.getByLabel("Password", { exact: true }).fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Your account", exact: true })).toBeVisible();
+}
+
+async function post(request: APIRequestContext, baseURL: string, path: string, data?: unknown) {
+  const response = await request.post(path, { headers: { origin: new URL(baseURL).origin }, ...(data === undefined ? {} : { data }) });
+  expect(response.ok(), await response.text()).toBeTruthy();
+  return response;
+}
+
+async function makeConversation(page: Page, baseURL: string, tools = false) {
+  const fixture = fixtureSchema.parse(await (await page.request.get("/api/e2e/config")).json());
+  const providerId = idSchema.parse(await (await post(page.request, baseURL, "/api/providers", {
+    name: "E2E model", kind: "byok", protocol: "openai", baseUrl: fixture.modelBaseUrl,
+    defaultModel: "fixture-model", apiKey,
+  })).json()).id;
+  const enabledTools: string[] = [];
+  if (tools) {
+    const serverId = idSchema.parse(await (await post(page.request, baseURL, "/api/mcp", { name: "E2E notes", url: fixture.mcpUrl })).json()).id;
+    const catalog = z.object({ tools: z.array(z.object({ name: z.string() })) }).parse(
+      await (await post(page.request, baseURL, `/api/mcp/${serverId}/tools`)).json(),
+    );
+    const tool = catalog.tools[0];
+    if (!tool) throw new Error("The fixture exposed no tools.");
+    enabledTools.push(tool.name);
+  }
+  const agentId = idSchema.parse(await (await post(page.request, baseURL, "/api/agents", {
+    ...agent, name: tools ? "E2E tool agent" : "E2E assistant", providerId, enabledTools,
+  })).json()).id;
+  const id = idSchema.parse(await (await post(page.request, baseURL, "/api/conversations", { agentId })).json()).id;
+  return { id, fixture };
+}
+
+test("sign-in and session refresh work on both documented loopback addresses", async ({ browser, baseURL }) => {
+  if (!baseURL) throw new Error("Missing test base URL.");
+  for (const host of ["127.0.0.1", "localhost"]) {
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      const address = new URL(baseURL); address.hostname = host;
+      await page.goto(address.href);
+      await page.getByLabel("Username", { exact: true }).fill(username);
+      await page.getByLabel("Password", { exact: true }).fill("incorrect-fixture-password");
+      await page.getByRole("button", { name: "Sign in", exact: true }).click();
+      await expect(page.getByRole("alert")).toContainText("Incorrect username or password.");
+      await login(page, address.href);
+      await page.reload();
+      await expect(page.getByRole("button", { name: "Your account", exact: true })).toBeVisible();
+    } finally { await context.close(); }
+  }
+});
+
+test("guided setup verifies real protocol inference, creates an opt-in template, and streams a first reply", async ({ page }) => {
+  await login(page);
+  const fixture = fixtureSchema.parse(await (await page.request.get("/api/e2e/config")).json());
+  await page.getByRole("button", { name: "Guided setup", exact: true }).click();
+  const wizard = page.getByRole("dialog", { name: "Create your first successful agent", exact: true });
+  await wizard.getByRole("combobox", { name: "Provider", exact: true }).selectOption("byok");
+  await wizard.getByRole("textbox", { name: "Connection name", exact: true }).fill("Guided fixture model");
+  await wizard.getByRole("textbox", { name: /^API base URL/ }).fill(fixture.modelBaseUrl);
+  await wizard.getByRole("textbox", { name: /^Default model ID/ }).fill("fixture-model");
+  await wizard.getByLabel(/^API key/).fill("invalid-fixture-key");
+  await wizard.getByRole("button", { name: "Save changes", exact: true }).click();
+  const testButton = wizard.getByRole("button", { name: "Send test message", exact: true });
+  await expect(testButton).toBeDisabled();
+  await wizard.getByRole("checkbox", { name: /^I authorize one test message/ }).check();
+  await testButton.click();
+  await expect(wizard.getByRole("alert")).toContainText("PROVIDER_AUTH_FAILED");
+  await wizard.getByRole("button", { name: "Back", exact: true }).click();
+  await wizard.getByRole("button", { name: "Edit connection", exact: true }).click();
+  await wizard.getByLabel(/^API key/).fill(apiKey);
+  await wizard.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(testButton).toBeDisabled();
+  await wizard.getByRole("button", { name: "Discover models", exact: true }).click();
+  await expect(wizard.getByRole("combobox", { name: "Discovered models", exact: true })).toBeVisible();
+  await expect(wizard.getByRole("button", { name: "Define agent", exact: true })).toBeDisabled();
+  await wizard.getByRole("checkbox", { name: /^I authorize one test message/ }).check();
+  await testButton.click();
+  await expect(wizard.getByRole("status").filter({ hasText: "Verified fixture-model" })).toBeVisible();
+  await wizard.getByRole("combobox", { name: "Discovered models", exact: true }).selectOption("fixture-secondary");
+  await expect(wizard.getByRole("button", { name: "Define agent", exact: true })).toBeDisabled();
+  await wizard.getByRole("combobox", { name: "Discovered models", exact: true }).selectOption("fixture-model");
+  await wizard.getByRole("button", { name: "Refresh verification", exact: true }).click();
+  await wizard.getByRole("button", { name: "Define agent", exact: true }).click();
+  await wizard.getByRole("combobox", { name: /^Starter template/ }).selectOption("writing");
+  await expect(wizard.getByRole("textbox", { name: "Agent name", exact: true })).toHaveValue("Writing partner");
+  await expect(wizard.locator('input[type="checkbox"]:checked')).toHaveCount(0);
+  await wizard.getByRole("button", { name: "Save changes", exact: true }).click();
+  await wizard.getByRole("button", { name: "Start first conversation", exact: true }).click();
+  await expect(wizard).not.toBeVisible();
+  await page.getByRole("textbox", { name: "Message your agent", exact: true }).fill("Help me write a short introduction");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.getByText(/Fixture response: Help me write a short introduction/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel run", exact: true })).not.toBeVisible();
+  await page.reload();
+  await expect(page.getByText(/Fixture response: Help me write a short introduction/)).toBeVisible();
+  await page.getByRole("button", { name: "Run history", exact: true }).click();
+  const history = page.getByRole("dialog", { name: "Run history", exact: true });
+  await expect(history.locator(".run-metrics").getByText("completed", { exact: true })).toBeVisible();
+  await expect(history.getByText("12", { exact: true })).toBeVisible();
+});
+
+test("tool approval can be resumed on a phone-sized second session and its history survives refresh", async ({ page, browser, baseURL }) => {
+  if (!baseURL) throw new Error("Missing test base URL.");
+  await login(page);
+  const { id } = await makeConversation(page, baseURL, true);
+  await page.goto(`/?conversation=${id}`);
+  await page.getByRole("textbox", { name: "Message your agent", exact: true }).fill("Read the workspace note");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Tool approval", exact: true })).toBeVisible();
+  const phone = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    const other = await phone.newPage();
+    await login(other, `${baseURL}/?conversation=${id}`);
+    await expect(other.getByRole("region", { name: "Tool approval", exact: true })).toBeVisible();
+    await other.getByRole("button", { name: "Allow this call", exact: true }).click();
+    await expect(other.getByText(/The approved MCP tool returned your workspace note/)).toBeVisible();
+    expect(await other.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBeTruthy();
+    await other.reload();
+    await other.getByRole("button", { name: "Run history", exact: true }).click();
+    const history = other.getByRole("dialog", { name: "Run history", exact: true });
+    await history.getByText("approval resolved", { exact: true }).click();
+    await expect(history.getByText(`Approved by ${username}.`, { exact: true })).toBeVisible();
+  } finally { await phone.close(); }
+  await expect(page.getByText(/The approved MCP tool returned your workspace note/)).toBeVisible();
+});
+
+test("denied tools do not execute and slow runs can be cancelled", async ({ page, baseURL }) => {
+  if (!baseURL) throw new Error("Missing test base URL.");
+  await login(page);
+  const { id, fixture } = await makeConversation(page, baseURL, true);
+  await page.goto(`/?conversation=${id}`);
+  await page.getByRole("textbox", { name: "Message your agent", exact: true }).fill("Read another note");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page.getByRole("button", { name: "Deny", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Cancel run", exact: true })).not.toBeVisible();
+  const after = fixtureSchema.parse(await (await page.request.get("/api/e2e/config")).json());
+  expect(after.toolExecutions).toBe(fixture.toolExecutions);
+  const plain = await makeConversation(page, baseURL);
+  await page.goto(`/?conversation=${plain.id}`);
+  await page.getByRole("textbox", { name: "Message your agent", exact: true }).fill("A slow response to test cancellation");
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
+  await page.getByRole("button", { name: "Cancel run", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Cancel run", exact: true })).not.toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Run cancelled.", { exact: true })).toBeVisible();
+});
+
+test("operations diagnostics are downloadable without credentials and mobile settings do not overflow", async ({ page }) => {
+  await login(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Account & preferences", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Database ready" })).toBeVisible();
+  const report = await page.request.get("/api/diagnostics");
+  expect(report.ok()).toBeTruthy();
+  expect(await report.text()).not.toContain(apiKey);
+  expect(await report.text()).not.toContain(password);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download diagnostics", exact: true }).click();
+  expect((await download).suggestedFilename()).toBe("octopi-diagnostics.json");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1)).toBeTruthy();
+});

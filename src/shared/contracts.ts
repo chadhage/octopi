@@ -10,7 +10,20 @@ export const providerSchema = z.object({
   apiKey: z.string().max(16_384).nullable().optional(),
 });
 export type ProviderInput = z.infer<typeof providerSchema>;
-export type ProviderView = Omit<ProviderInput, "apiKey"> & { id: string; hasKey: boolean };
+export const connectionCheckSchema = z.object({
+  model: z.string(),
+  status: z.enum(["verified", "failed"]),
+  checkedAt: z.number(),
+  code: z.string().nullable(),
+  message: z.string(),
+});
+export type ConnectionCheck = z.infer<typeof connectionCheckSchema>;
+export type ProviderView = Omit<ProviderInput, "apiKey"> & {
+  id: string; hasKey: boolean; revision?: string | undefined; verification?: ConnectionCheck | null | undefined;
+};
+export const modelCatalogSchema = z.object({
+  models: z.array(z.object({ id: z.string(), label: z.string() })).max(1_000),
+});
 
 export const agentSchema = z.object({
   name: z.string().trim().min(1).max(80),
@@ -66,10 +79,10 @@ export type RunStatus = "running" | "awaiting-approval" | "completed" | "failed"
 export type RunEvent = HarnessEvent
   | { type: "started"; assistantMessageId: string }
   | { type: "approval-required"; approvalId: string; call: ToolCall; displayName: string; expiresAt: number }
-  | { type: "approval-resolved"; approvalId: string; approved: boolean }
+  | { type: "approval-resolved"; approvalId: string; approved: boolean; actor?: string | undefined }
   | { type: "completed" }
-  | { type: "error"; message: string; cancelled: boolean };
-export interface StoredRunEvent { seq: number; event: RunEvent }
+  | { type: "error"; message: string; cancelled: boolean; code?: string | undefined };
+export interface StoredRunEvent { seq: number; event: RunEvent; createdAt: number | null }
 export interface RunView {
   id: string;
   conversationId: string;
@@ -85,7 +98,7 @@ export interface ConversationDetail {
 
 export const userViewSchema = z.object({ id: z.string(), username: z.string() });
 export const providerViewSchema = providerSchema.omit({ apiKey: true }).extend({
-  id: z.string(), hasKey: z.boolean(),
+  id: z.string(), hasKey: z.boolean(), revision: z.string().optional(), verification: connectionCheckSchema.nullable().optional(),
 });
 export const agentViewSchema = agentSchema.extend({ id: z.string() });
 export const mcpViewSchema = mcpSchema.omit({ headers: true }).extend({
@@ -113,6 +126,10 @@ const toolCallSchema = z.object({
 });
 export const runEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("delta"), text: z.string() }),
+  z.object({
+    type: z.literal("usage"),
+    usage: z.object({ inputTokens: z.number().int().nonnegative(), outputTokens: z.number().int().nonnegative() }),
+  }),
   z.object({ type: z.literal("tool-start"), call: toolCallSchema, displayName: z.string() }),
   z.object({
     type: z.literal("tool-end"), callId: z.string(),
@@ -123,10 +140,42 @@ export const runEventSchema = z.discriminatedUnion("type", [
     type: z.literal("approval-required"), approvalId: z.string(), call: toolCallSchema,
     displayName: z.string(), expiresAt: z.number(),
   }),
-  z.object({ type: z.literal("approval-resolved"), approvalId: z.string(), approved: z.boolean() }),
+  z.object({ type: z.literal("approval-resolved"), approvalId: z.string(), approved: z.boolean(), actor: z.string().optional() }),
   z.object({ type: z.literal("completed") }),
-  z.object({ type: z.literal("error"), message: z.string(), cancelled: z.boolean() }),
+  z.object({ type: z.literal("error"), message: z.string(), cancelled: z.boolean(), code: z.string().optional() }),
 ]);
+export const runSummarySchema = runViewSchema.extend({
+  model: z.string(),
+  startedAt: z.number().nullable(),
+  finishedAt: z.number().nullable(),
+  firstTokenAt: z.number().nullable(),
+  inputTokens: z.number().nullable(),
+  outputTokens: z.number().nullable(),
+  usageReports: z.number(),
+  error: z.string().nullable(),
+  errorCode: z.string().nullable(),
+});
+export type RunSummary = z.infer<typeof runSummarySchema>;
+export const runTraceSchema = z.object({
+  run: runSummarySchema,
+  events: z.array(z.object({ seq: z.number(), createdAt: z.number().nullable(), event: runEventSchema })),
+  nextCursor: z.number().nullable(),
+});
+export type RunTrace = z.infer<typeof runTraceSchema>;
+export const readinessSchema = z.object({
+  status: z.enum(["ready", "not-ready"]),
+  code: z.string().nullable(),
+});
+export const diagnosticsSchema = z.object({
+  generatedAt: z.number(),
+  version: z.string(),
+  nodeVersion: z.string(),
+  platform: z.string(),
+  schemaVersion: z.number(),
+  readiness: readinessSchema,
+  counts: z.object({ providers: z.number(), agents: z.number(), mcpServers: z.number(), deviceSessions: z.number(), activeRuns: z.number() }),
+  limits: z.object({ concurrentRuns: z.number(), runTimeoutMinutes: z.number(), approvalTimeoutMinutes: z.number() }),
+});
 export const agentPackageSchema = z.object({
   format: z.literal("octopi.agent"),
   version: z.literal(1),

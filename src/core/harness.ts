@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { AgentBackend, RunOptions, RunResult, Tool, ToolCall, ToolResult } from "./types.ts";
+import type { AgentBackend, RunOptions, RunResult, TokenUsage, Tool, ToolCall, ToolResult } from "./types.ts";
 
 export class Harness {
   readonly backend: AgentBackend;
@@ -26,7 +26,23 @@ export class Harness {
     }
     const signal = options.signal ?? new AbortController().signal;
     signal.throwIfAborted();
-    const emit = options.onEvent ?? (() => {});
+    let usage: TokenUsage | undefined;
+    const emit: NonNullable<RunOptions["onEvent"]> = (event) => {
+      if (event.type === "usage") {
+        const values = [event.usage.inputTokens, event.usage.outputTokens];
+        if (values.some((value) => !Number.isSafeInteger(value) || value < 0)) {
+          throw new Error("The provider reported invalid token usage.");
+        }
+        usage = {
+          inputTokens: (usage?.inputTokens ?? 0) + event.usage.inputTokens,
+          outputTokens: (usage?.outputTokens ?? 0) + event.usage.outputTokens,
+        };
+        if (![usage.inputTokens, usage.outputTokens].every(Number.isSafeInteger)) {
+          throw new Error("The provider's total token usage exceeded the supported range.");
+        }
+      }
+      options.onEvent?.(event);
+    };
     const tools = [...new Set(agent.enabledTools)].map((name) => {
       const tool = this.tools.get(name);
       if (!tool) throw new Error(`Enabled tool is unavailable: ${name}`);
@@ -81,7 +97,8 @@ export class Harness {
       callTool,
       checkpoint,
     });
+    if (!usage && result.usage) emit({ type: "usage", usage: result.usage });
     checkpoint(result.messages);
-    return result;
+    return { ...result, ...(usage ? { usage } : {}) };
   }
 }

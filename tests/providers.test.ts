@@ -58,6 +58,20 @@ test("a truncated OpenAI-compatible stream is not reported as a successful respo
   assert.ok(events.some((event) => event.type === "delta"));
 });
 
+test("usage-only final stream chunks are reported once even when they have no choices", async () => {
+  const events: HarnessEvent[] = [];
+  const backend = new OpenAIBackend({
+    baseUrl: "https://model.example/v1", apiKey: "fixture-key",
+    fetch: async () => openaiStream([
+      openaiChunk({ content: "Done." }, "stop"),
+      { ...openaiChunk({}), choices: [], usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 } },
+    ]),
+  });
+  const result = await new Harness({ backend }).run({ agent, input: "Hello", onEvent: (event) => events.push(event) });
+  assert.deepEqual(result.usage, { inputTokens: 12, outputTokens: 8 });
+  assert.equal(events.filter((event) => event.type === "usage").length, 1);
+});
+
 test("provider HTTP errors are surfaced without automatically retrying billable work", async () => {
   let requests = 0;
   const backend = new OpenAIBackend({

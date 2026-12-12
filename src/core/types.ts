@@ -32,8 +32,19 @@ export interface AgentDefinition {
   maxSteps: number;
 }
 
+export interface TokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface ModelInfo {
+  id: string;
+  label: string;
+}
+
 export type HarnessEvent =
   | { type: "delta"; text: string }
+  | { type: "usage"; usage: TokenUsage }
   | { type: "tool-start"; call: ToolCall; displayName: string }
   | { type: "tool-end"; callId: string; result: ToolResult };
 
@@ -51,10 +62,12 @@ export interface BackendRequest {
 export interface RunResult {
   text: string;
   messages: Message[];
+  usage?: TokenUsage;
 }
 
 export interface AgentBackend {
   run: (request: BackendRequest) => Promise<RunResult>;
+  listModels?: (signal: AbortSignal) => Promise<ModelInfo[]>;
 }
 
 export interface RunOptions {

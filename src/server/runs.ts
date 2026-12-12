@@ -15,7 +15,7 @@ export type BackendFactory = (provider: ReturnType<Store["getProvider"]>, userId
 type Approval = {
   runId: string;
   expiresAt: number;
-  settle: (approved: boolean) => void;
+  settle: (approved: boolean, actor?: string) => void;
 };
 
 export class RunManager {
@@ -52,7 +52,8 @@ export class RunManager {
         apiKey: provider.apiKey ?? "",
         fetch: this.fetch,
       };
-      return provider.protocol === "anthropic" ? new AnthropicBackend(settings) : new OpenAIBackend(settings);
+      return provider.protocol === "anthropic" ? new AnthropicBackend(settings) :
+        new OpenAIBackend({ ...settings, includeUsage: provider.kind === "openai" });
     });
     this.store.recoverInterruptedRuns();
   }
@@ -120,10 +121,11 @@ export class RunManager {
       this.logger.warn({ runId: run.id, error: message }, "Agent run did not complete");
       this.store.finishRun(run, controller.signal.aborted ? "cancelled" : "failed", {
         type: "error", message, cancelled: controller.signal.aborted,
+        code: controller.signal.aborted ? "CANCELLED" : signal.aborted ? "RUN_TIMEOUT" : "RUN_FAILED",
       });
       return;
     }
-    this.store.finishRun(run, "completed", { type: "completed" }, result.messages);
+    this.store.finishRun(run, "completed", { type: "completed" }, result.messages, result.text);
   }
 
   private approve(run: RunRecord, call: ToolCall, tool: Tool, signal: AbortSignal): Promise<boolean> {
@@ -131,12 +133,12 @@ export class RunManager {
     const expiresAt = Date.now() + this.approvalTimeout;
     const id = this.store.createApproval(run.id, expiresAt);
     return new Promise((resolve, reject) => {
-      const settle = (approved: boolean) => {
+      const settle = (approved: boolean, actor?: string) => {
         clearTimeout(timer);
         signal.removeEventListener("abort", onAbort);
         this.approvals.delete(id);
         try {
-          this.store.resolveApproval(run.id, id, approved);
+          this.store.resolveApproval(run.id, id, approved, actor);
           resolve(approved);
         } catch (error) { reject(error); }
       };
@@ -151,7 +153,7 @@ export class RunManager {
     });
   }
 
-  decide(userId: string, runId: string, approvalId: string, approved: boolean) {
+  decide(userId: string, runId: string, approvalId: string, approved: boolean, actor?: string) {
     this.store.getRun(userId, runId);
     const approval = this.approvals.get(approvalId);
     if (!approval || approval.runId !== runId) throw new HttpError(409, "Approval is no longer pending.");
@@ -159,7 +161,7 @@ export class RunManager {
       approval.settle(false);
       throw new HttpError(410, "Approval expired. The tool was not executed.");
     }
-    approval.settle(approved);
+    approval.settle(approved, actor);
   }
 
   cancel(userId: string, runId: string) {

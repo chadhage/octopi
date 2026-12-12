@@ -18,6 +18,8 @@ import { BrandMark, EmptyState, Field, Modal } from "./components.tsx";
 import { AgentEditor, McpEditor, ProviderEditor } from "./editors.tsx";
 import { ChatPanel } from "./Chat.tsx";
 import { AccountPanel } from "./Account.tsx";
+import { ConnectionProbe } from "./ConnectionProbe.tsx";
+import { FirstAgentWizard } from "./FirstAgentWizard.tsx";
 
 type Section = "chat" | "agents" | "connections" | "account";
 const sections = [
@@ -83,6 +85,8 @@ export function App() {
   const [agentDraft, setAgentDraft] = useState<AgentInput | AgentView>();
   const [providerDraft, setProviderDraft] = useState<ProviderView>();
   const [mcpDraft, setMcpDraft] = useState<McpView>();
+  const [wizard, setWizard] = useState(false);
+  const [probeProviderId, setProbeProviderId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [working, setWorking] = useState<string | null>(null);
   const [online, setOnline] = useState(navigator.onLine);
@@ -122,7 +126,7 @@ export function App() {
   }, []);
   useEffect(() => {
     setProviders([]); setAgents([]); setServers([]); setConversations([]); setRemoteTools({});
-    setEditor(null); setConfirmation(null); setError("");
+    setEditor(null); setConfirmation(null); setWizard(false); setProbeProviderId(null); setError("");
     if (user) refresh().catch((failure: unknown) => setError(errorMessage(failure)));
   }, [user, refresh]);
   useEffect(() => {
@@ -171,6 +175,7 @@ export function App() {
   const preferredAgent = newAgentId || preferences.defaultAgentId || agents[0]?.id || "";
   const currentLabel = sections.find((item) => item.id === section)?.label;
   const filtered = conversations.filter((item) => `${item.title} ${item.agentName}`.toLowerCase().includes(search.toLowerCase()));
+  const probeProvider = providers.find((provider) => provider.id === probeProviderId);
 
   if (checking) return <div className="boot-screen"><span className="brand-icon"><BrandMark /></span><LoaderCircle className="spin" size={20} /></div>;
   if (!user) return <><Login onLogin={(account) => { setSelectedId(conversationFromUrl()); setUser(account); }} />{error && <div className="login-global-error" role="alert">{error}</div>}</>;
@@ -204,9 +209,11 @@ export function App() {
       {!online && <div className="offline-banner" role="status">You are offline. New requests need a connection; private API responses are not stored in the offline cache.</div>}
       {error && <div className="global-error" role="alert"><CircleAlert size={16} /><span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError("")}><X size={16} /></button></div>}
       <div className={`page-content ${section === "chat" ? "chat-content" : ""}`}>
-        {section === "chat" && <ChatPanel key={user.id} conversationId={selectedId} agents={agents} hasProviders={!!providers.length} onCreate={createConversation} onConfigure={navigate} onUpdated={refresh} />}
+        {section === "chat" && <ChatPanel key={user.id} conversationId={selectedId} agents={agents} hasProviders={providers.some((provider) => provider.hasKey)}
+          hasVerifiedProvider={providers.some((provider) => provider.verification?.status === "verified")}
+          onSetup={() => setWizard(true)} onCreate={createConversation} onUpdated={refresh} />}
         {section === "agents" && <div className="settings-page"><div className="page-heading"><div><span className="eyebrow">PURPOSE-BUILT INTELLIGENCE</span><h1>Your agents</h1><p>Define once. Talk anywhere. Keep control.</p></div>
-          <div className="button-group"><button className="button secondary" disabled={!providers.length} onClick={() => fileInput.current?.click()}><Upload size={15} />Import</button>
+          <div className="button-group"><button className="button secondary" onClick={() => setWizard(true)}>Guided setup</button><button className="button secondary" disabled={!providers.length} onClick={() => fileInput.current?.click()}><Upload size={15} />Import</button>
             <button className="button primary" disabled={!providers.length} onClick={newAgent}><Plus size={16} />Create agent</button></div></div>
           <input ref={fileInput} className="visually-hidden" type="file" accept=".json,application/json" aria-label="Import agent package" onChange={(event) => {
             const file = event.target.files?.[0]; event.target.value = "";
@@ -240,6 +247,12 @@ export function App() {
             <div className="card-top"><span className={`provider-icon ${provider.kind}`}><Sparkles size={22} /></span><span className="tag subtle">{provider.protocol === "copilot" ? "SDK" : provider.protocol.toUpperCase()}</span></div>
             <h3>{provider.name}</h3><p className="connection-endpoint" title={provider.baseUrl}>{provider.protocol === "copilot" ? "Isolated GitHub Copilot runtime" : provider.baseUrl}</p>
             <div className="connection-model"><span>Default model</span><code>{provider.defaultModel}</code></div>
+            <div className="verification-state">
+              <span className={`tag ${provider.verification?.status === "verified" ? "accent" : "subtle"}`}>
+                {provider.verification?.status === "verified" ? "Model verified" : provider.verification?.status === "failed" ? "Verification failed" : "Not verified"}
+              </span>
+              <button className="button secondary small-button" onClick={() => setProbeProviderId(provider.id)}>Verify model</button>
+            </div>
             <div className="connection-card-footer"><span className="credential-state"><KeyRound size={13} />{provider.hasKey ? "Credential saved" : "No credential saved"}</span><div className="button-group">
               <button className="icon-button" aria-label={`Edit connection ${provider.name}`} onClick={() => { setProviderDraft(provider); setEditor("provider"); }}><Pencil size={15} /></button>
               <button className="icon-button danger-hover" aria-label={`Delete connection ${provider.name}`} onClick={() => deleteResource(`/api/providers/${provider.id}`, "Remove model connection?", "Connections in use by agents or conversations cannot be removed.")}><Trash2 size={15} /></button>
@@ -267,6 +280,12 @@ export function App() {
         {section === "account" && <AccountPanel user={user} preferences={preferences} agents={agents} onPreferences={setPreferences} onSignOut={signOut} />}
       </div>
     </main>
+    {wizard && <FirstAgentWizard providers={providers} tools={allTools} onUpdated={refresh} onClose={() => setWizard(false)} onComplete={(id) => {
+      setWizard(false); selectConversation(id); void perform(refresh);
+    }} />}
+    {probeProvider && <Modal title={`Verify ${probeProvider.name}`} onClose={() => setProbeProviderId(null)}>
+      <ConnectionProbe key={probeProvider.id} provider={probeProvider} onUpdated={refresh} />
+    </Modal>}
     {editor === "provider" && <ProviderEditor {...(providerDraft ? { initial: providerDraft } : {})} onClose={() => setEditor(null)} onSave={async (input, id) => {
       await write(id ? `/api/providers/${id}` : "/api/providers", id ? "PUT" : "POST", idResponse, input); await refresh();
     }} />}

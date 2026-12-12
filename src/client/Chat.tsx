@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import {
   ArrowUp, Bot, Check, ChevronDown, CircleAlert, LoaderCircle, MessageSquare,
-  Plus, ShieldCheck, Square, Wrench,
+  History, Plus, ShieldCheck, Square, Wrench,
 } from "lucide-react";
 import {
   conversationDetailSchema, runEventSchema, runViewSchema,
@@ -10,16 +10,18 @@ import {
 import type { AgentView, ConversationDetail, RunEvent } from "../shared/contracts.ts";
 import { api, errorMessage, noContent, write } from "./api.ts";
 import { EmptyState } from "./components.tsx";
+import { RunInspector } from "./RunInspector.tsx";
 
 type Approval = Extract<RunEvent, { type: "approval-required" }>;
 interface Activity { id: string; name: string; status: "running" | "complete" | "failed"; output?: string }
 
-export function ChatPanel({ conversationId, agents, hasProviders, onCreate, onConfigure, onUpdated }: {
+export function ChatPanel({ conversationId, agents, hasProviders, hasVerifiedProvider, onSetup, onCreate, onUpdated }: {
   conversationId: string | null;
   agents: AgentView[];
   hasProviders: boolean;
+  hasVerifiedProvider: boolean;
+  onSetup: () => void;
   onCreate: (agentId: string) => void;
-  onConfigure: (section: "agents" | "connections") => void;
   onUpdated: () => Promise<void>;
 }) {
   const [detail, setDetail] = useState<ConversationDetail | null>(null);
@@ -30,6 +32,7 @@ export function ChatPanel({ conversationId, agents, hasProviders, onCreate, onCo
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [connection, setConnection] = useState("Connecting");
+  const [inspector, setInspector] = useState(false);
   const scroller = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const selected = useRef(conversationId);
@@ -42,7 +45,7 @@ export function ChatPanel({ conversationId, agents, hasProviders, onCreate, onCo
 
   useEffect(() => {
     let active = true;
-    setDetail(null); setInput(""); setError(""); setApprovals([]); setActivity([]);
+    setDetail(null); setInput(""); setError(""); setApprovals([]); setActivity([]); setInspector(false);
     follow.current = true;
     if (conversationId) {
       setLoading(true);
@@ -152,10 +155,10 @@ export function ChatPanel({ conversationId, agents, hasProviders, onCreate, onCo
     {agents.length ? <div className="launch-grid">{agents.map((agent) => <button key={agent.id} className="launch-card" onClick={() => onCreate(agent.id)}>
       <span className="agent-avatar"><Bot size={20} /></span><strong>{agent.name}</strong><p>{agent.description || "Start a new conversation"}</p><span className="text-link">Start conversation <Plus size={14} /></span>
     </button>)}</div> : <div className="onboarding-card">
-      <span className="step-number">01</span><div><h3>{hasProviders ? "Give your first agent a purpose" : "Start with a model connection"}</h3>
-        <p>{hasProviders ? "Choose its instructions, model, and the tools it can use." : "Bring OpenAI, Copilot, Claude, Grok, Muse, or your own endpoint."}</p></div>
-      <button className="button primary" onClick={() => onConfigure(hasProviders ? "agents" : "connections")}>
-        <Plus size={16} />{hasProviders ? "Create agent" : "Connect model"}</button>
+      <span className="step-number">01</span><div><h3>From a connection to a working agent</h3>
+        <p>Check readiness, verify a real model response, then choose a purpose. Templates never enable tools automatically.</p>
+        <ol className="setup-checklist"><li data-complete={hasProviders}>Save a connection</li><li data-complete={hasVerifiedProvider}>Verify the model</li><li data-complete="false">Define your agent</li></ol></div>
+      <button className="button primary" onClick={onSetup}><Plus size={16} />Guided setup</button>
     </div>}
     <div className="welcome-features"><span><ShieldCheck size={16} />Keys stay on your server</span><span><MessageSquare size={16} />Conversations follow you</span><span><Wrench size={16} />Tools with your approval</span></div>
   </div>;
@@ -163,7 +166,8 @@ export function ChatPanel({ conversationId, agents, hasProviders, onCreate, onCo
   if (!detail) return <EmptyState title="Conversation unavailable" description={error || "Select another conversation or start a new one."} />;
   return <section className="chat-panel">
     <div className="chat-heading"><span className="agent-avatar"><Bot size={20} /></span><div><h1>{detail.conversation.title}</h1>
-      <p>{detail.agent.name}<span className="separator" />{detail.agent.model}</p></div><span className="tag subtle">Private workspace</span></div>
+      <p>{detail.agent.name}<span className="separator" />{detail.agent.model}</p></div>
+      <button className="button secondary small-button history-button" onClick={() => setInspector(true)}><History size={14} />Run history</button></div>
     <div className="message-scroller" ref={scroller} onScroll={() => {
       const element = scroller.current;
       if (element) follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 120;
@@ -208,5 +212,6 @@ export function ChatPanel({ conversationId, agents, hasProviders, onCreate, onCo
       </form>
       <p className="composer-hint">AI can make mistakes. Review important answers and tool requests.</p>
     </div>
+    {inspector && <RunInspector conversationId={conversationId} onClose={() => setInspector(false)} />}
   </section>;
 }

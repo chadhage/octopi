@@ -2,7 +2,9 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "rootDir": ".",
+    "jsx": "react-jsx",
+    "types": ["node", "vite/client"],
     "noEmit": true
   },
-  "include": ["tests/**/*.ts", "src/core/**/*.ts", "src/server/**/*.ts", "src/shared/**/*.ts"]
+  "include": ["tests/**/*.ts", "tests/**/*.tsx", "src/core/**/*.ts", "src/server/**/*.ts", "src/shared/**/*.ts"]
 }

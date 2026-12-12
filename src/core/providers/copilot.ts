@@ -1,7 +1,7 @@
 import { mkdir } from "node:fs/promises";
 import { CopilotClient, RuntimeConnection } from "@github/copilot-sdk";
 import type { CopilotSession, SessionConfigBase, Tool as CopilotTool } from "@github/copilot-sdk";
-import type { AgentBackend, BackendRequest } from "../types.ts";
+import type { AgentBackend, BackendRequest, ModelInfo } from "../types.ts";
 import { parseArguments } from "./loop.ts";
 
 export interface CopilotBackendOptions {
@@ -18,7 +18,7 @@ export class CopilotBackend implements AgentBackend {
     this.options = options;
   }
 
-  async run(request: BackendRequest) {
+  private async createClient() {
     await mkdir(this.options.stateDirectory, { recursive: true, mode: 0o700 });
     const environment: Record<string, string | undefined> = {};
     for (const [name, value] of Object.entries(process.env)) {
@@ -26,7 +26,7 @@ export class CopilotBackend implements AgentBackend {
         environment[name] = value;
       }
     }
-    const client = new CopilotClient({
+    return new CopilotClient({
       mode: "empty",
       baseDirectory: this.options.stateDirectory,
       workingDirectory: this.options.stateDirectory,
@@ -38,16 +38,44 @@ export class CopilotBackend implements AgentBackend {
         connection: RuntimeConnection.forStdio({ path: this.options.cliPath }),
       } : {}),
     });
+  }
+
+  async listModels(signal: AbortSignal): Promise<ModelInfo[]> {
+    const client = await this.createClient();
+    let stopping: Promise<Error[]> | undefined;
+    const stop = () => { stopping ??= client.stop(); return stopping; };
+    const abort = () => { void stop(); };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      signal.throwIfAborted();
+      await client.start();
+      signal.throwIfAborted();
+      const models = await client.listModels();
+      signal.throwIfAborted();
+      if (models.length > 1_000) throw new Error("Copilot returned more than 1,000 models.");
+      return models.map((model) => ({ id: model.id, label: model.name }));
+    } finally {
+      signal.removeEventListener("abort", abort);
+      const errors = await stop();
+      if (errors.length) throw new AggregateError(errors, "Copilot model discovery cleanup failed.");
+    }
+  }
+
+  async run(request: BackendRequest) {
+    const client = await this.createClient();
     let session: CopilotSession | undefined;
     let abortTask: Promise<void> | undefined;
     let abortError: unknown;
     let limitError: Error | undefined;
     let turns = 0;
     const abort = () => {
-      if (session && !abortTask) {
-        abortTask = session.abort().catch((error: unknown) => { abortError = error; });
-      }
+      if (abortTask) return;
+      const task = session ? session.abort() : client.stop().then((errors) => {
+        if (errors.length) throw new AggregateError(errors, "Copilot startup cancellation failed.");
+      });
+      abortTask = task.catch((error: unknown) => { abortError = error; });
     };
+    request.signal.addEventListener("abort", abort, { once: true });
     try {
       request.signal.throwIfAborted();
       const tools: CopilotTool<unknown>[] = request.tools.map((tool) => ({
@@ -106,6 +134,7 @@ export class CopilotBackend implements AgentBackend {
       await client.start();
       request.signal.throwIfAborted();
       const existing = await client.getSessionMetadata(request.sessionId);
+      request.signal.throwIfAborted();
       if (!existing && request.messages.length > 1) {
         throw new Error("The native Copilot session is missing. Restore its state or start a new conversation.");
       }
@@ -114,7 +143,6 @@ export class CopilotBackend implements AgentBackend {
           ...config, continuePendingWork: false, allowTranscriptRecovery: false,
         })
         : await client.createSession({ ...config, sessionId: request.sessionId });
-      request.signal.addEventListener("abort", abort, { once: true });
       request.signal.throwIfAborted();
       let text = "";
       let currentMessage = "";
@@ -136,6 +164,12 @@ export class CopilotBackend implements AgentBackend {
       };
       session.on((event) => {
         if (event.agentId) return;
+        if (event.type === "assistant.usage" &&
+            typeof event.data.inputTokens === "number" && typeof event.data.outputTokens === "number") {
+          request.emit({ type: "usage", usage: {
+            inputTokens: event.data.inputTokens, outputTokens: event.data.outputTokens,
+          } });
+        }
         if (event.type === "assistant.turn_start" && ++turns > request.agent.maxSteps) {
           limitError = new Error("Agent step limit reached.");
           abort();

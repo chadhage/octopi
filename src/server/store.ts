@@ -1,18 +1,19 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
-  agentSchema, mcpSchema, preferencesSchema, providerSchema, runEventSchema,
+  agentSchema, connectionCheckSchema, mcpSchema, preferencesSchema, providerSchema, runEventSchema, runSummarySchema,
 } from "../shared/contracts.ts";
 import type {
   AgentInput, AgentView, ChatMessageView, ConversationView, McpInput, McpView,
-  Preferences, ProviderInput, ProviderView, RunEvent, RunStatus, RunView, StoredRunEvent, UserView,
+  ConnectionCheck, Preferences, ProviderInput, ProviderView, RunEvent, RunStatus, RunView, StoredRunEvent, UserView,
 } from "../shared/contracts.ts";
 import type { Message } from "../core/types.ts";
 import { sessionHash, Vault } from "./crypto.ts";
 import { HttpError } from "./errors.ts";
+import { migrate, schemaVersion } from "./migrations.ts";
 
 const resourceRow = z.object({
   id: z.string(), payload: z.string(), secret: z.string().nullable(),
@@ -113,9 +114,37 @@ export class Store {
       this.db.close();
       throw new Error("Could not unlock the database. Verify OCTOPI_ENCRYPTION_KEY and restore the correct key.", { cause: error });
     }
+    try { migrate(this.db); }
+    catch (error) { this.db.close(); throw error; }
   }
 
   close() { this.db.close(); }
+
+  get schemaVersion() {
+    return z.object({ user_version: z.number() }).parse(this.db.prepare("PRAGMA user_version").get()).user_version;
+  }
+
+  checkReadiness() {
+    if (this.schemaVersion !== schemaVersion) throw new Error("The database schema is not supported by this server.");
+    this.db.exec("SAVEPOINT octopi_readiness");
+    try {
+      const result = this.db.prepare("UPDATE metadata SET value=value WHERE key='vault-check'").run();
+      if (result.changes !== 1) throw new Error("The database credential marker is missing.");
+    } finally { this.db.exec("ROLLBACK TO octopi_readiness; RELEASE octopi_readiness"); }
+  }
+
+  diagnosticCounts(userId: string) {
+    const counts = { providers: 0, agents: 0, mcpServers: 0, deviceSessions: this.listSessions(userId).length, activeRuns: 0 };
+    for (const raw of this.db.prepare("SELECT kind,COUNT(*) AS count FROM resources WHERE user_id=? GROUP BY kind").all(userId)) {
+      const row = z.object({ kind: z.enum(["provider", "agent", "mcp"]), count: z.number() }).parse(raw);
+      if (row.kind === "provider") counts.providers = row.count;
+      if (row.kind === "agent") counts.agents = row.count;
+      if (row.kind === "mcp") counts.mcpServers = row.count;
+    }
+    counts.activeRuns = z.object({ count: z.number() }).parse(this.db.prepare(`SELECT COUNT(*) AS count FROM runs r
+      JOIN conversations c ON c.id=r.conversation_id WHERE c.user_id=? AND r.status IN ('running','awaiting-approval')`).get(userId)).count;
+    return counts;
+  }
 
   transaction<T>(work: () => T): T {
     this.db.exec("BEGIN IMMEDIATE");
@@ -218,9 +247,35 @@ export class Store {
   }
 
   listProviders(userId: string): ProviderView[] {
-    return this.resources(userId, "provider").map((row) => ({
-      ...providerConfig.parse(JSON.parse(row.payload)), id: row.id, hasKey: row.secret !== null,
-    }));
+    return this.resources(userId, "provider").map((row) => {
+      const provider = providerConfig.parse(JSON.parse(row.payload));
+      return {
+        ...provider, id: row.id, hasKey: row.secret !== null, revision: this.providerRevision(userId, row.id),
+        verification: this.getConnectionCheck(userId, row.id, provider.defaultModel),
+      };
+    });
+  }
+
+  providerRevision(userId: string, id: string): string {
+    const row = this.resource(userId, "provider", id);
+    return createHash("sha256").update(row.payload).update("\0").update(row.secret ?? "").digest("hex");
+  }
+
+  getConnectionCheck(userId: string, id: string, model: string): ConnectionCheck | null {
+    const revision = this.providerRevision(userId, id);
+    const row = this.db.prepare(`SELECT model,status,checked_at AS checkedAt,code,message
+      FROM provider_checks WHERE provider_id=? AND model=? AND revision=?`).get(id, model, revision);
+    return row ? connectionCheckSchema.parse(row) : null;
+  }
+
+  saveConnectionCheck(userId: string, id: string, revision: string, check: ConnectionCheck) {
+    if (revision !== this.providerRevision(userId, id)) {
+      throw new HttpError(409, "The connection changed during verification. Run the test again.");
+    }
+    this.db.prepare(`INSERT INTO provider_checks VALUES (?,?,?,?,?,?,?)
+      ON CONFLICT(provider_id,model) DO UPDATE SET revision=excluded.revision,status=excluded.status,
+      checked_at=excluded.checked_at,code=excluded.code,message=excluded.message`)
+      .run(id, check.model, revision, check.status, check.checkedAt, check.code, check.message);
   }
 
   getProvider(userId: string, id: string) {
@@ -384,8 +439,9 @@ export class Store {
         .run(randomUUID(), conversationId, "user", input, "complete");
       this.db.prepare("INSERT INTO messages VALUES (?,?,?,?,?)")
         .run(run.assistantMessageId, conversationId, "assistant", "", "pending");
-      this.db.prepare("INSERT INTO runs VALUES (?,?,?,?,?,NULL)")
-        .run(run.id, conversationId, run.assistantMessageId, input, "running");
+      this.db.prepare(`INSERT INTO runs(id,conversation_id,assistant_message_id,input,status,context_json,started_at)
+        VALUES (?,?,?,?,?,NULL,?)`)
+        .run(run.id, conversationId, run.assistantMessageId, input, "running", Date.now());
       this.db.prepare(`UPDATE conversations SET updated_at=?,title=CASE WHEN title='New conversation'
         THEN ? ELSE title END WHERE id=?`).run(Date.now(), input.replace(/\s+/g, " ").slice(0, 70), conversationId);
       this.appendEvent(run.id, { type: "started", assistantMessageId: run.assistantMessageId });
@@ -399,6 +455,37 @@ export class Store {
       JOIN conversations c ON c.id=r.conversation_id WHERE c.user_id=? AND r.id=?`).get(userId, id);
     if (!row) throw new HttpError(404, "Run not found.");
     return runRow.parse(row);
+  }
+
+  listRuns(userId: string, conversationId: string) {
+    this.conversation(userId, conversationId);
+    return this.db.prepare("SELECT id FROM runs WHERE conversation_id=? ORDER BY rowid DESC LIMIT 50")
+      .all(conversationId).map((row) => this.runSummary(userId, z.object({ id: z.string() }).parse(row).id));
+  }
+
+  runSummary(userId: string, id: string) {
+    const run = this.getRun(userId, id);
+    const row = this.db.prepare(`SELECT r.started_at AS startedAt,r.finished_at AS finishedAt,
+      json_extract(c.agent_json,'$.model') AS model,
+      (SELECT MIN(created_at) FROM run_events WHERE run_id=r.id AND json_extract(body,'$.type')='delta') AS firstTokenAt,
+      (SELECT SUM(json_extract(body,'$.usage.inputTokens')) FROM run_events WHERE run_id=r.id AND json_extract(body,'$.type')='usage') AS inputTokens,
+      (SELECT SUM(json_extract(body,'$.usage.outputTokens')) FROM run_events WHERE run_id=r.id AND json_extract(body,'$.type')='usage') AS outputTokens,
+      (SELECT COUNT(*) FROM run_events WHERE run_id=r.id AND json_extract(body,'$.type')='usage') AS usageReports,
+      (SELECT json_extract(body,'$.message') FROM run_events WHERE run_id=r.id AND json_extract(body,'$.type')='error' ORDER BY seq DESC LIMIT 1) AS error,
+      (SELECT json_extract(body,'$.code') FROM run_events WHERE run_id=r.id AND json_extract(body,'$.type')='error' ORDER BY seq DESC LIMIT 1) AS errorCode
+      FROM runs r JOIN conversations c ON c.id=r.conversation_id WHERE r.id=?`).get(id);
+    return runSummarySchema.parse({ ...row, ...run });
+  }
+
+  trace(userId: string, id: string, after = 0) {
+    const run = this.runSummary(userId, id);
+    const rows = this.db.prepare(`SELECT seq,body,created_at AS createdAt FROM run_events WHERE run_id=? AND seq>?
+      AND json_extract(body,'$.type')<>'delta' ORDER BY seq LIMIT 101`).all(id, after);
+    const events = rows.slice(0, 100).map((row) => {
+      const item = z.object({ seq: z.number(), body: z.string(), createdAt: z.number().nullable() }).parse(row);
+      return { seq: item.seq, createdAt: item.createdAt, event: runEventSchema.parse(JSON.parse(item.body)) };
+    });
+    return { run, events, nextCursor: rows.length > 100 ? events.at(-1)?.seq ?? null : null };
   }
 
   history(conversationId: string): Message[] {
@@ -439,15 +526,16 @@ export class Store {
     const { seq } = z.object({ seq: z.number() }).parse(
       this.db.prepare("SELECT COALESCE(MAX(seq),0)+1 AS seq FROM run_events WHERE run_id=?").get(runId),
     );
-    this.db.prepare("INSERT INTO run_events VALUES (?,?,?)").run(runId, seq, JSON.stringify(event));
+    this.db.prepare("INSERT INTO run_events(run_id,seq,body,created_at) VALUES (?,?,?,?)")
+      .run(runId, seq, JSON.stringify(event), Date.now());
   }
 
   events(runId: string, after = 0): StoredRunEvent[] {
-    return this.db.prepare("SELECT seq,body FROM run_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 200")
+    return this.db.prepare("SELECT seq,body,created_at AS createdAt FROM run_events WHERE run_id=? AND seq>? ORDER BY seq LIMIT 200")
       .all(runId, after).map((row) => {
-        const parsed = z.object({ seq: z.number(), body: z.string() }).parse(row);
+        const parsed = z.object({ seq: z.number(), body: z.string(), createdAt: z.number().nullable() }).parse(row);
         const event = runEventSchema.parse(JSON.parse(parsed.body));
-        return { seq: parsed.seq, event };
+        return { seq: parsed.seq, event, createdAt: parsed.createdAt };
       });
   }
 
@@ -460,12 +548,12 @@ export class Store {
     this.db.prepare("UPDATE runs SET status=? WHERE id=?").run(status, id);
   }
 
-  finishRun(run: RunRecord, status: "completed" | "failed" | "cancelled", event: RunEvent, messages?: Message[]) {
+  finishRun(run: RunRecord, status: "completed" | "failed" | "cancelled", event: RunEvent, messages?: Message[], text?: string) {
     this.transaction(() => {
-      this.db.prepare("UPDATE runs SET status=?,context_json=COALESCE(?,context_json) WHERE id=?")
-        .run(status, messages ? JSON.stringify(messages) : null, run.id);
-      this.db.prepare("UPDATE messages SET status=? WHERE id=?")
-        .run(status === "completed" ? "complete" : status, run.assistantMessageId);
+      this.db.prepare("UPDATE runs SET status=?,context_json=COALESCE(?,context_json),finished_at=? WHERE id=?")
+        .run(status, messages ? JSON.stringify(messages) : null, Date.now(), run.id);
+      this.db.prepare("UPDATE messages SET status=?,content=COALESCE(?,content) WHERE id=?")
+        .run(status === "completed" ? "complete" : status, text ?? null, run.assistantMessageId);
       this.db.prepare("UPDATE conversations SET updated_at=? WHERE id=?").run(Date.now(), run.conversationId);
       this.appendEvent(run.id, event);
     });
@@ -478,7 +566,7 @@ export class Store {
     for (const row of rows) {
       const run = runRow.parse(row);
       this.finishRun(run, "failed", {
-        type: "error", cancelled: false,
+        type: "error", cancelled: false, code: "SERVER_RESTARTED",
         message: "Run interrupted by server restart. Tool calls were not replayed; start a new turn.",
       });
     }
@@ -492,12 +580,12 @@ export class Store {
     return id;
   }
 
-  resolveApproval(runId: string, id: string, approved: boolean) {
+  resolveApproval(runId: string, id: string, approved: boolean, actor?: string) {
     const result = this.db.prepare("UPDATE approvals SET decision=? WHERE id=? AND run_id=? AND decision IS NULL")
       .run(approved ? 1 : 0, id, runId);
     if (!result.changes) throw new HttpError(409, "This approval is no longer pending.");
     const remaining = this.db.prepare("SELECT id FROM approvals WHERE run_id=? AND decision IS NULL LIMIT 1").get(runId);
     if (!remaining) this.setRunStatus(runId, "running");
-    this.appendEvent(runId, { type: "approval-resolved", approvalId: id, approved });
+    this.appendEvent(runId, { type: "approval-resolved", approvalId: id, approved, ...(actor ? { actor } : {}) });
   }
 }
