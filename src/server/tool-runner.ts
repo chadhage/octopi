@@ -46,7 +46,7 @@ export async function createIsolatedTools(
 ): Promise<Tool[]> {
   const definitions = isolatedToolsSchema.parse(configured);
   if (!definitions.length) return [];
-  const mode = await command(["info", "--format", "{{.Host.Security.Rootless}} {{.Host.CgroupVersion}}"])
+  const mode = await command(["info", "--format", "{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}"])
     .catch(() => { throw new Error("Isolated tools require local Podman on Linux."); });
   if (mode.trim() !== "true v2") throw new Error("Isolated tools require rootless Podman with cgroups v2.");
 

@@ -68,7 +68,7 @@ jobs:
           sudo loginctl enable-linger "$(id -un)"
           export XDG_RUNTIME_DIR="/run/user/$(id -u)"
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
-          podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupVersion}}'
+          podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}'
           podman build --iidfile "$RUNNER_TEMP/octopi-tool.iid" tests/tool-isolation
           image=$(cat "$RUNNER_TEMP/octopi-tool.iid")
           echo "OCTOPI_TEST_TOOL_IMAGE=sha256:${image#sha256:}" >> "$GITHUB_ENV"
