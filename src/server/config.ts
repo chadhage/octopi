@@ -1,6 +1,8 @@
 import { resolve } from "node:path";
 import { z } from "zod";
 import { parseEncryptionKey } from "./crypto.ts";
+import { isolatedToolsSchema } from "./tool-runner.ts";
+import type { IsolatedToolDefinition } from "./tool-runner.ts";
 
 export interface ServerConfig {
   host: string;
@@ -14,6 +16,7 @@ export interface ServerConfig {
   staticDirectory: string;
   copilotDirectory: string;
   collaboration?: CollaborationConfig;
+  isolatedTools?: IsolatedToolDefinition[];
   entra?: { tenantId: string; clientId: string; clientSecret: string };
 }
 
@@ -63,6 +66,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     trustProxy: env.OCTOPI_TRUST_PROXY || false,
     staticDirectory: resolve("dist", "client"),
     copilotDirectory: resolve(database, "..", "copilot"),
+    ...(env.OCTOPI_ISOLATED_TOOLS !== undefined ? {
+      isolatedTools: isolatedToolsSchema.parse(JSON.parse(env.OCTOPI_ISOLATED_TOOLS)),
+    } : {}),
     ...(env.OCTOPI_COLLABORATION_POLICY ? {
       collaboration: collaborationConfigSchema.parse(JSON.parse(env.OCTOPI_COLLABORATION_POLICY)),
     } : {}),

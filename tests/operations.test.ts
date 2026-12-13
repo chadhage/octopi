@@ -50,7 +50,7 @@ test("a legacy database upgrades transactionally without losing credentials, his
   legacy.close();
   const store = new Store(filename, key);
   try {
-    assert.equal(store.schemaVersion, 2);
+    assert.equal(store.schemaVersion, 3);
     assert.equal(await verifyPassword(password, store.getUser(userId).passwordHash), true);
     assert.equal(store.getSession("legacy-fixture-session-token")?.id, userId);
     assert.equal(store.getProvider(userId, providerId).apiKey, "legacy-fixture-key");
@@ -81,6 +81,23 @@ test("a failed schema upgrade rolls back every column change and the schema vers
     assert.deepEqual(columns, ["id"]);
     assert.equal(db.prepare("PRAGMA user_version").get()?.user_version, 0);
     assert.ok(!db.prepare("PRAGMA table_info(run_events)").all().some((row) => row.name === "created_at"));
+  } finally { db.close(); }
+});
+
+test("v2 migration marks private chats with recorded collaborator turns", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`
+      CREATE TABLE conversations(id TEXT PRIMARY KEY,user_id TEXT,shared INTEGER,workspace_id TEXT);
+      CREATE TABLE runs(conversation_id TEXT,submitted_by TEXT);
+      INSERT INTO conversations VALUES ('formerly-shared','owner',0,NULL),('always-private','owner',0,NULL),
+        ('shared','owner',1,NULL),('team','owner',0,'workspace');
+      INSERT INTO runs VALUES ('formerly-shared','member'),('always-private','owner');
+      PRAGMA user_version=2;
+    `);
+    migrate(db);
+    const flags = db.prepare("SELECT collaborative_history FROM conversations ORDER BY rowid").all();
+    assert.deepEqual(flags.map((row) => row.collaborative_history), [1, 0, 1, 1]);
   } finally { db.close(); }
 });
 

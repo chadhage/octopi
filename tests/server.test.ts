@@ -6,11 +6,11 @@ import test from "node:test";
 import { z } from "zod";
 import { createApp } from "../src/server/app.ts";
 import { runToolLoop } from "../src/core/providers/loop.ts";
-import type { BackendRequest, Tool } from "../src/core/types.ts";
+import type { BackendRequest } from "../src/core/types.ts";
 import {
   conversationDetailSchema, preferencesSchema, providerViewSchema, runViewSchema,
 } from "../src/shared/contracts.ts";
-import { account, agent, config, conversation, createAgent, echo, eventually, origin, password, request } from "./fixtures.ts";
+import { account, agent, config, conversation, createAgent, echo, eventually, isolatedToolFixture, origin, password, request } from "./fixtures.ts";
 
 for (const publicOrigin of ["http://localhost:3000", "http://127.0.0.1:3000"]) {
   test(`local sign-in accepts both loopback addresses with public origin ${publicOrigin}`, async (t) => {
@@ -171,16 +171,18 @@ test("streamed events replay by cursor and the same conversation survives a new 
 for (const approved of [true, false]) {
   test(`server approvals ${approved ? "permit exactly the approved call" : "deny tool execution"} and are owner-scoped`, async (t) => {
     let executions = 0;
-    const tool: Tool = {
-      name: "private_lookup", description: "Read a private fact", inputSchema: { type: "object" }, requiresApproval: true,
-      execute: async () => { executions++; return "private fact"; },
-    };
+    const tool = "private_lookup";
+    const args = { query: "fact" };
     const { app, store } = await createApp({
-      config: config(), logger: false, tools: [tool],
+      ...isolatedToolFixture(tool, async (input) => {
+        assert.deepEqual(JSON.parse(input), { query: "fact" });
+        executions++;
+        return "private fact";
+      }), logger: false,
       backendFactory: () => ({ run: (input) => {
         let turn = 0;
         return runToolLoop(input, async (_messages, emit) => {
-          if (++turn === 1) return [{ id: "call-1", name: tool.name, arguments: { query: "fact" } }];
+          if (++turn === 1) return [{ id: "call-1", name: tool, arguments: args }];
           emit("Finished processing the tool result."); return [];
         });
       } }),
@@ -188,7 +190,7 @@ for (const approved of [true, false]) {
     t.after(() => app.close());
     const alice = await account(store);
     const bob = await account(store, "bob");
-    const created = await createAgent(app, alice.cookie, [tool.name]);
+    const created = await createAgent(app, alice.cookie, [tool]);
     const id = await conversation(app, alice.cookie, created.id);
     const started = runViewSchema.parse((await request(app, alice.cookie, "POST", `/api/conversations/${id}/runs`, { input: "Look up a fact" })).json());
     const approval = await eventually(() => [...store.events(started.id)].map((item) => item.event)
@@ -198,6 +200,7 @@ for (const approved of [true, false]) {
     if (approval.type !== "approval-required") throw new Error("Missing approval event.");
     const endpoint = `/api/runs/${started.id}/approvals/${approval.approvalId}`;
     assert.equal((await request(app, bob.cookie, "POST", endpoint, { approved: true })).statusCode, 404);
+    args.query = "changed after approval was requested";
     assert.equal((await request(app, alice.cookie, "POST", endpoint, { approved })).statusCode, 204);
     await eventually(() => store.getRun(alice.user.id, started.id).status === "completed" ? true : undefined);
     assert.equal(executions, approved ? 1 : 0);
@@ -209,12 +212,8 @@ for (const approved of [true, false]) {
 
 test("approval expiration and cancellation never execute pending tools", async (t) => {
   let executions = 0;
-  const tool: Tool = {
-    name: "lookup", description: "Read a fact", inputSchema: { type: "object" }, requiresApproval: true,
-    execute: async () => { executions++; return "fact"; },
-  };
   const { app, store } = await createApp({
-    config: config(), logger: false, tools: [tool], approvalTimeout: 250,
+    ...isolatedToolFixture("lookup", async () => { executions++; return "fact"; }), logger: false, approvalTimeout: 250,
     backendFactory: () => ({ run: (input) => {
       let turn = 0;
       return runToolLoop(input, async (_messages, emit) => {
@@ -225,7 +224,7 @@ test("approval expiration and cancellation never execute pending tools", async (
   });
   t.after(() => app.close());
   const alice = await account(store);
-  const created = await createAgent(app, alice.cookie, [tool.name]);
+  const created = await createAgent(app, alice.cookie, ["lookup"]);
   const id = await conversation(app, alice.cookie, created.id);
   const started = runViewSchema.parse((await request(app, alice.cookie, "POST", `/api/conversations/${id}/runs`, { input: "Look up a fact" })).json());
   await eventually(() => store.getRun(alice.user.id, started.id).status === "completed" ? true : undefined);

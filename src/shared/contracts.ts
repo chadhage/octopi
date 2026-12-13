@@ -35,6 +35,7 @@ export const agentSchema = z.object({
   enabledTools: z.array(z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)).max(128).default([]),
 });
 export type AgentInput = z.infer<typeof agentSchema>;
+export const conversationAgentSchema = agentSchema.pick({ name: true, description: true, model: true });
 export type AgentView = AgentInput & { id: string };
 
 export const mcpSchema = z.object({
@@ -75,12 +76,14 @@ export const workspaceViewSchema = workspaceInputSchema.extend({
 });
 export const sharedAgentEditSchema = agentSchema.pick({ name: true, description: true, instructions: true });
 export const sharedAgentViewSchema = sharedAgentEditSchema.extend({ id: z.string(), model: z.string() });
+export const sharedAgentSummarySchema = sharedAgentViewSchema.omit({ instructions: true });
 export const workspaceDetailSchema = z.object({
-  workspace: workspaceViewSchema, agents: z.array(sharedAgentViewSchema), members: z.array(memberViewSchema),
+  workspace: workspaceViewSchema, agents: z.array(z.union([sharedAgentViewSchema, sharedAgentSummarySchema])), members: z.array(memberViewSchema),
 });
 export const collaborationViewSchema = z.object({
   scope: conversationScopeSchema, workspaceId: z.string().nullable(), owner: z.boolean(),
   canModerate: z.boolean(), memberModeration: z.boolean().optional(), queued: z.number().int().nonnegative(),
+  readOnly: z.boolean().optional(),
 });
 export const collaborationOptionsSchema = z.object({
   shared: z.boolean(), workspaces: z.boolean(), memberModeration: z.boolean(), memberAgentEditing: z.boolean(),
@@ -127,7 +130,7 @@ export interface RunView {
 }
 export interface ConversationDetail {
   conversation: ConversationView;
-  agent: AgentDefinition;
+  agent: AgentDefinition | z.infer<typeof conversationAgentSchema>;
   messages: ChatMessageView[];
   activeRun: RunView | null;
 }
@@ -155,7 +158,7 @@ export const runViewSchema = z.object({
   status: z.enum(["queued", "running", "awaiting-approval", "completed", "failed", "cancelled"]),
 });
 export const conversationDetailSchema = z.object({
-  conversation: conversationViewSchema, agent: agentSchema,
+  conversation: conversationViewSchema, agent: z.union([agentSchema, conversationAgentSchema]),
   messages: z.array(chatMessageViewSchema), activeRun: runViewSchema.nullable(),
 });
 const toolCallSchema = z.object({

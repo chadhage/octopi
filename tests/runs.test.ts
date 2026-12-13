@@ -3,7 +3,7 @@ import test from "node:test";
 import { createApp } from "../src/server/app.ts";
 import { runToolLoop } from "../src/core/providers/loop.ts";
 import { runTraceSchema, runViewSchema } from "../src/shared/contracts.ts";
-import { account, config, conversation, createAgent, eventually, request } from "./fixtures.ts";
+import { account, config, conversation, createAgent, eventually, isolatedToolFixture, request } from "./fixtures.ts";
 
 test("a non-streaming custom backend's final reply is persisted as the conversation result", async (t) => {
   const { app, store } = await createApp({
@@ -24,8 +24,7 @@ test("a non-streaming custom backend's final reply is persisted as the conversat
 
 test("historical run inspection preserves usage, timings, approval actors, and owner boundaries", async (t) => {
   const { app, store } = await createApp({
-    config: config(), logger: false,
-    tools: [{ name: "lookup", description: "Fixture lookup", inputSchema: { type: "object" }, requiresApproval: true, execute: async () => "Fixture result" }],
+    ...isolatedToolFixture("lookup", async () => "Fixture result"), logger: false,
     backendFactory: () => ({ run: (input) => {
       let step = 0;
       return runToolLoop(input, async (_messages, emit) => {

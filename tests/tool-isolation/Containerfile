@@ -1,0 +1,5 @@
+FROM docker.io/library/alpine:3.23
+RUN mkdir /writable /declared && chmod 0777 /writable /declared
+VOLUME /declared
+COPY fixture.sh /fixture.sh
+ENTRYPOINT ["/bin/sh", "/fixture.sh"]

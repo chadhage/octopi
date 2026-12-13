@@ -50,3 +50,29 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+
+  tool-isolation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - name: Build the containment fixture as an unprivileged user
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman uidmap
+          sudo loginctl enable-linger "$(id -un)"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupVersion}}'
+          podman build --iidfile "$RUNNER_TEMP/octopi-tool.iid" tests/tool-isolation
+          image=$(cat "$RUNNER_TEMP/octopi-tool.iid")
+          echo "OCTOPI_TEST_TOOL_IMAGE=sha256:${image#sha256:}" >> "$GITHUB_ENV"
+      - name: Verify real tool containment
+        run: npm run test:isolation
+        env:
+          OCTOPI_WORKER_TEST_SECRET: fixture-marker-not-a-secret

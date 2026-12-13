@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import {
-  agentSchema, collaborationRulesSchema, memberViewSchema, sharedAgentViewSchema,
+  agentSchema, collaborationRulesSchema, memberViewSchema, sharedAgentSummarySchema, sharedAgentViewSchema,
   workspaceInputSchema, workspaceRoleSchema,
 } from "../shared/contracts.ts";
 import type { AgentView } from "../shared/contracts.ts";
@@ -22,6 +22,7 @@ type WorkspaceRow = z.infer<typeof workspaceRow>;
 const conversationAccessRow = z.object({
   ownerId: z.string(), workspaceId: z.string().nullable(), shared: z.number(), revision: z.number(),
   memberModeration: z.number().nullable(), member: z.number(), queued: z.number(),
+  collaborativeHistory: z.number(), published: z.number(),
 });
 const agentRow = z.object({ id: z.string(), definition: z.string() });
 const idRow = z.object({ id: z.string() });
@@ -39,7 +40,7 @@ export class Collaboration {
 
   private get db() { return this.store.db; }
 
-  private hasRole(userId: string, role: string) {
+  hasRole(userId: string, role: string) {
     if (!this.tenantId) return true;
     const row = this.db.prepare("SELECT roles FROM entra_identities WHERE tenant_id=? AND user_id=?")
       .get(this.tenantId, userId);
@@ -111,15 +112,16 @@ export class Collaboration {
   }
 
   workspaceDetail(userId: string, id: string) {
-    const row = this.workspace(userId, id);
+    const workspace = this.workspaceView(userId, this.workspace(userId, id));
+    const view = workspace.canEditAgents ? sharedAgentViewSchema : sharedAgentSummarySchema;
     const agents = this.db.prepare("SELECT id,definition FROM workspace_agents WHERE workspace_id=? ORDER BY rowid")
       .all(id).map((item) => {
         const agent = agentRow.parse(item);
-        return sharedAgentViewSchema.parse({ ...JSON.parse(agent.definition), id: agent.id });
+        return view.parse({ ...JSON.parse(agent.definition), id: agent.id });
       });
     const members = this.db.prepare(`SELECT u.id,u.username,m.role FROM workspace_members m
       JOIN users u ON u.id=m.user_id WHERE m.workspace_id=? ORDER BY u.username`).all(id);
-    return { workspace: this.workspaceView(userId, row), agents, members: members.map((item) => memberViewSchema.parse(item)) };
+    return { workspace, agents, members: members.map((item) => memberViewSchema.parse(item)) };
   }
 
   saveWorkspace(userId: string, input: z.infer<typeof workspaceInputSchema>, id?: string) {
@@ -182,7 +184,10 @@ export class Collaboration {
   unpublishAgent(userId: string, workspaceId: string, id: string) {
     this.ownedWorkspace(userId, workspaceId);
     this.workspaceAgent(workspaceId, id);
-    this.db.prepare("DELETE FROM workspace_agents WHERE id=?").run(id);
+    this.store.transaction(() => {
+      this.db.prepare("DELETE FROM workspace_agents WHERE id=?").run(id);
+      this.db.prepare("UPDATE conversations SET revision=revision+1 WHERE workspace_id=? AND agent_id=?").run(workspaceId, id);
+    });
   }
 
   teamAgent(userId: string, workspaceId: string, id: string) {
@@ -201,6 +206,8 @@ export class Collaboration {
   conversation(userId: string, id: string) {
     const row = this.db.prepare(`SELECT c.user_id AS ownerId,c.workspace_id AS workspaceId,c.shared,c.revision,
       c.member_moderation AS memberModeration,
+      c.collaborative_history AS collaborativeHistory,
+      EXISTS(SELECT 1 FROM workspace_agents a WHERE a.workspace_id=c.workspace_id AND a.id=c.agent_id) AS published,
       EXISTS(SELECT 1 FROM conversation_members m WHERE m.user_id=? AND m.conversation_id=c.id) AS member,
       (SELECT COUNT(*) FROM runs r WHERE r.conversation_id=c.id AND r.status='queued') AS queued
       FROM conversations c WHERE c.id=?`).get(userId, id);
@@ -218,7 +225,8 @@ export class Collaboration {
     const canModerate = owner || (this.policy.memberModeration &&
       (memberModeration ?? rules?.memberModeration ?? this.policy.defaultMemberModeration) &&
       this.hasRole(userId, entraRoles.moderate));
-    return { ...entry, scope, owner, memberModeration, canModerate } as const;
+    return { ...entry, scope, owner, memberModeration, canModerate,
+      readOnly: scope === "workspace" && !entry.published } as const;
   }
 
   requireConversation(userId: string, id: string) {
@@ -243,8 +251,10 @@ export class Collaboration {
         AND status IN ('queued','running','awaiting-approval')`).get(id)) {
         throw new HttpError(409, "Wait for pending turns to finish before changing the conversation scope.");
       }
-      this.db.prepare("UPDATE conversations SET shared=?,member_moderation=?,revision=revision+1 WHERE id=?")
-        .run(Number(shared && access.scope !== "workspace"), memberModeration === undefined ? null : Number(memberModeration), id);
+      this.db.prepare(`UPDATE conversations SET shared=?,member_moderation=?,revision=revision+1,
+        collaborative_history=MAX(collaborative_history,?) WHERE id=?`)
+        .run(Number(shared && access.scope !== "workspace"), memberModeration === undefined ? null : Number(memberModeration),
+          Number(shared), id);
       if (!shared) this.db.prepare("DELETE FROM conversation_members WHERE conversation_id=?").run(id);
     });
   }

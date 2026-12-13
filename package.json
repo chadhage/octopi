@@ -29,6 +29,7 @@
     "start": "node --env-file-if-exists=.env dist/server/index.js",
     "test": "node --experimental-test-module-mocks --test tests/*.test.ts",
     "test:web": "vitest run",
+    "test:isolation": "node --test tests/tool-isolation/podman.test.ts",
     "test:coverage": "node scripts/coverage.mjs",
     "test:e2e": "npm run build && playwright test",
     "db:backup": "node --env-file-if-exists=.env src/server/backup.ts"

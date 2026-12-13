@@ -182,7 +182,7 @@ export function ChatPanel({ conversationId, agents, hasProviders, hasVerifiedPro
 
   async function send(event?: FormEvent) {
     event?.preventDefault();
-    if (!conversationId || !input.trim() || sending || (runId && !shared)) return;
+    if (!conversationId || access?.readOnly || !input.trim() || sending || (runId && !shared)) return;
     setSending(true); setError(""); follow.current = true;
     try {
       await write(`/api/conversations/${conversationId}/runs`, "POST", runViewSchema, { input });
@@ -248,18 +248,19 @@ export function ChatPanel({ conversationId, agents, hasProviders, hasVerifiedPro
         {!!activity.length && <details className="activity-panel"><summary><Wrench size={14} />Tool activity ({activity.length})<ChevronDown size={14} /></summary>
           {activity.map((item) => <div key={item.id} className="activity-item"><span>{item.status === "running" ? <LoaderCircle size={14} className="spin" /> : item.status === "complete" ? <Check size={14} /> : <CircleAlert size={14} />}{item.name}</span>
             {item.output && <pre>{item.output}</pre>}</div>)}</details>}
-        {approvals.map((approval) => <section key={approval.approvalId} className="approval-card" aria-label="Tool approval">
+        {runId && approvals.map((approval) => <section key={approval.approvalId} className="approval-card" aria-label="Tool approval">
           <span className="eyebrow"><ShieldCheck size={14} />{canModerate ? "YOUR APPROVAL IS REQUIRED" : "WAITING FOR A MODERATOR"}</span><h3>{approval.displayName}</h3>
           <p>Review the arguments before allowing this tool to run. Approval is valid for this call only.</p>
           <pre>{JSON.stringify(approval.call.arguments, null, 2)}</pre>
           <div className="approval-actions"><small>Expires at {new Date(approval.expiresAt).toLocaleTimeString()}</small>
             {canModerate && <><button className="button secondary" disabled={sending} onClick={() => { void decide(approval.approvalId, false); }}>Deny</button>
-            <button className="button primary" disabled={sending} onClick={() => { void decide(approval.approvalId, true); }}>Allow this call</button></>}</div>
+            {!access?.readOnly && <button className="button primary" disabled={sending} onClick={() => { void decide(approval.approvalId, true); }}>Allow this call</button>}</>}</div>
         </section>)}
       </div>
     </div>
     <div className="composer-area">
       {error && <div role="alert" className="inline-error"><CircleAlert size={16} />{error}</div>}
+      {access?.readOnly && <p className="run-status" role="status">Read-only: the team agent was unpublished.</p>}
       {!!access?.queued && <p className="run-status" role="status">{access.queued} queued {access.queued === 1 ? "turn" : "turns"}</p>}
       {runId && <p className="run-status" role="status"><LoaderCircle size={13} className="spin" />
         {connection === "Reconnecting" ? "Reconnecting. Your run continues on the server." : approvals.length ?
@@ -267,13 +268,13 @@ export function ChatPanel({ conversationId, agents, hasProviders, hasVerifiedPro
         <span className="status-dot" />{connection}</p>}
       <form className="composer" onSubmit={(event) => { void send(event); }}>
         <textarea rows={2} maxLength={32_000} aria-label="Message your agent" placeholder={`Message ${detail.agent.name}...`}
-          value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={onKey} />
+          value={input} disabled={access?.readOnly} onChange={(event) => setInput(event.target.value)} onKeyDown={onKey} />
         <div className="composer-footer"><span><ShieldCheck size={13} />Server-backed conversation</span>
           <div className="button-group">
           {runId && canModerate && <button className="send-button stop" type="button" aria-label="Cancel run" onClick={() => {
             write(`/api/runs/${runId}/cancel`, "POST", noContent).catch((failure: unknown) => setError(errorMessage(failure)));
           }}><Square size={16} /></button>}
-          {(!runId || shared) && <button className="send-button" type="submit" aria-label="Send message" disabled={!input.trim() || sending}>
+          {(!runId || shared) && <button className="send-button" type="submit" aria-label="Send message" disabled={access?.readOnly || !input.trim() || sending}>
             {sending ? <LoaderCircle size={19} className="spin" /> : <ArrowUp size={21} />}</button>}</div>
         </div>
       </form>

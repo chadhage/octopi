@@ -51,8 +51,9 @@ export class Harness {
     const allowed = new Map(tools.map((tool) => [tool.name, tool]));
     const seen = new Set<string>();
     let toolCount = 0;
-    const callTool = async (call: ToolCall): Promise<ToolResult> => {
+    const callTool = async (requested: ToolCall): Promise<ToolResult> => {
       signal.throwIfAborted();
+      const call = structuredClone(requested);
       const tool = allowed.get(call.name);
       if (!tool) throw new Error(`The model requested a tool that is not enabled: ${call.name}`);
       if (seen.has(call.id)) throw new Error("The model repeated a tool call ID.");

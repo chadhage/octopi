@@ -42,4 +42,34 @@ inspected.
    exists under a shared parent domain; no deployment was assessed.
 
 No high or critical findings were identified in the reviewed scope. This is not
-a guarantee that no such issues exist. Application code was not changed.
+a guarantee that no such issues exist. The review itself did not change the
+application.
+
+## First remediation cycle
+
+- Entra role-set changes observed at sign-in revoke existing Octopi sessions
+  rather than updating their permissions. Role withdrawal in Entra is not
+  continuously monitored.
+- Unpublished team agents leave history readable. Octopi rejects new turns,
+  cancels queued turns, and signals active work to stop. Already-executed
+  tool actions cannot be undone.
+- Conversation responses allowlist agent details for non-owners. Workspace
+  catalogs return published instructions only to authorized editors.
+- Tool approval remains mandatory after a shared conversation becomes private.
+  Migration covers existing private conversations with recorded non-owner turns.
+- HTTPS session and sign-in flow cookies use `__Host-` names. Existing HTTPS
+  sessions must sign in again on upgrade.
+
+## Tool isolation follow-up
+
+Server custom tools are now opt-in, pinned to operator-reviewed local images,
+and dispatched through a rootless Podman container per approved call. The
+runner sends only the approved arguments, denies network access, limits
+resources, and fails closed without an in-process fallback. The hosted
+containment test must pass on Linux; local fixture tests alone cannot verify
+the host boundary. This does not isolate remote MCP servers or make the
+shared host kernel suitable for running arbitrary tenant code.
+
+Before scoring again, verify the Linux containment job and staging deployment,
+validate Entra role revocation and operational controls, and collect
+independent security review and dependency assurance evidence.

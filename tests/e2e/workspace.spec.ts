@@ -43,7 +43,7 @@ async function makeConversation(page: Page, baseURL: string, tools = false) {
     ...agent, name: tools ? "E2E tool agent" : "E2E assistant", providerId, enabledTools,
   })).json()).id;
   const id = idSchema.parse(await (await post(page.request, baseURL, "/api/conversations", { agentId })).json()).id;
-  return { id, fixture };
+  return { id, fixture, agentId };
 }
 
 test("sign-in and session refresh work on both documented loopback addresses", async ({ browser, baseURL }) => {
@@ -179,6 +179,31 @@ test("different accounts collaborate live and queue a turn behind a pending appr
     await page.getByRole("region", { name: "Tool approval" }).getByRole("button", { name: "Deny", exact: true }).click();
     await expect(member.getByText("The tool request was denied. No tool was executed.", { exact: true })).toHaveCount(2);
   } finally { await context.close(); }
+});
+
+test("unpublishing changes an open team chat to read-only without losing history", async ({ page, baseURL }) => {
+  if (!baseURL) throw new Error("Missing test base URL.");
+  await login(page);
+  const { agentId } = await makeConversation(page, baseURL, true);
+  const workspace = idSchema.parse(await (await post(page.request, baseURL, "/api/workspaces", { name: "Live team" })).json());
+  const catalog = `/api/workspaces/${workspace.id}/agents`;
+  const published = idSchema.parse(await (await post(page.request, baseURL, catalog, { agentId })).json());
+  const chat = idSchema.parse(await (await post(page.request, baseURL, "/api/conversations", {
+    agentId: published.id, destination: { scope: "workspace", workspaceId: workspace.id },
+  })).json());
+  await page.goto(`/?conversation=${chat.id}`);
+  await expect(page.getByText("Multiplayer live", { exact: true })).toBeVisible();
+  const composer = page.getByRole("textbox", { name: "Message your agent" });
+  await composer.fill("Keep this prompt in history");
+  await page.getByRole("button", { name: "Send message" }).click();
+  const approval = page.getByRole("region", { name: "Tool approval" });
+  await expect(approval.getByRole("button", { name: "Allow this call" })).toBeEnabled();
+  const removed = await page.request.delete(`${catalog}/${published.id}`, { headers: { origin: new URL(baseURL).origin } });
+  expect(removed.status()).toBe(204);
+  await expect(page.getByText("Read-only: the team agent was unpublished.", { exact: true })).toBeVisible();
+  await expect(composer).toBeDisabled();
+  await expect(approval.getByRole("button", { name: "Allow this call" })).toHaveCount(0);
+  await expect(page.getByRole("log").getByText("Keep this prompt in history", { exact: true })).toBeVisible();
 });
 
 test("denied tools do not execute and slow runs can be cancelled", async ({ page, baseURL }) => {

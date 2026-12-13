@@ -13,7 +13,6 @@ import {
   newPasswordSchema, preferencesSchema, providerSchema, sharedAgentEditSchema, workspaceInputSchema,
 } from "../shared/contracts.ts";
 import type { UserView } from "../shared/contracts.ts";
-import type { Tool } from "../core/types.ts";
 import { connectMcp } from "../core/mcp.ts";
 import { exportAgent, exportSkill } from "../core/exports.ts";
 import { hashPassword, verifyPassword } from "./crypto.ts";
@@ -26,6 +25,9 @@ import { Store } from "./store.ts";
 import { Connections } from "./connections.ts";
 import { diagnostics, readiness } from "./operations.ts";
 import { registerEntra } from "./entra.ts";
+import { sessionCookieFor } from "./auth-cookies.ts";
+import { createIsolatedTools } from "./tool-runner.ts";
+import type { PodmanCommand } from "./tool-runner.ts";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -37,7 +39,7 @@ declare module "fastify" {
 export interface CreateAppOptions {
   config?: ServerConfig;
   backendFactory?: BackendFactory;
-  tools?: Tool[];
+  toolCommand?: PodmanCommand;
   fetch?: typeof globalThis.fetch;
   logger?: boolean;
   approvalTimeout?: number;
@@ -53,6 +55,7 @@ function owner(request: FastifyRequest): string {
 
 export async function createApp(options: CreateAppOptions = {}) {
   const config = options.config ?? loadConfig();
+  const sessionCookie = sessionCookieFor(config.publicOrigin);
   const app = Fastify({
     logger: options.logger === false ? false : {
       redact: ["req.headers.authorization", "req.headers.cookie", "res.headers.set-cookie"],
@@ -67,12 +70,15 @@ export async function createApp(options: CreateAppOptions = {}) {
     trustProxy: config.trustProxy,
     requestTimeout: 30_000,
   });
+  const tools = await createIsolatedTools(config.isolatedTools, (container) => {
+    app.log.error({ container }, "Could not remove isolated tool container");
+  }, options.toolCommand);
   const store = new Store(config.database, config.encryptionKey, config);
   const dummyHash = await hashPassword(randomBytes(32).toString("base64"));
   const runs = new RunManager({
     store, config, logger: app.log,
     ...(options.backendFactory ? { backendFactory: options.backendFactory } : {}),
-    ...(options.tools ? { tools: options.tools } : {}),
+    tools,
     ...(options.fetch ? { fetch: options.fetch } : {}),
     ...(options.approvalTimeout ? { approvalTimeout: options.approvalTimeout } : {}),
   });
@@ -121,7 +127,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     const pathname = request.url.split("?")[0];
     if (pathname === "/api/health" || pathname === "/api/ready" || pathname === "/api/auth/mode" ||
       pathname === "/api/auth/entra/start" || pathname === "/api/auth/entra/callback") return;
-    const token = request.cookies.octopi_session;
+    const token = request.cookies[sessionCookie.name];
     const session = token ? store.getSession(token, config.entra?.tenantId) : undefined;
     if (session) {
       request.user = { id: session.id, username: session.username };
@@ -167,10 +173,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     const valid = await verifyPassword(input.password, user?.passwordHash === "entra-only" ? dummyHash : user?.passwordHash ?? dummyHash);
     if (!user || !valid || user.passwordHash === "entra-only") throw new HttpError(401, "Incorrect username or password.");
     const session = store.createSession(user.id, request.headers["user-agent"] ?? "API client");
-    reply.setCookie("octopi_session", session.token, {
-      httpOnly: true, secure: config.publicOrigin.startsWith("https:"), sameSite: "strict",
-      path: "/", expires: new Date(session.expiresAt),
-    });
+    reply.setCookie(sessionCookie.name, session.token, { ...sessionCookie.options, expires: new Date(session.expiresAt) });
     return { user: { id: user.id, username: user.username } };
   });
   app.get("/api/auth/me", async (request) => ({ user: request.user }));
@@ -187,7 +190,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   });
   app.post("/api/auth/logout", async (request, reply) => {
     if (request.sessionId) store.deleteSession(owner(request), request.sessionId);
-    reply.clearCookie("octopi_session", { path: "/" });
+    reply.clearCookie(sessionCookie.name, sessionCookie.options);
     return reply.code(204).send();
   });
   app.get("/api/account/sessions", async (request) => ({
@@ -197,7 +200,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   }));
   app.delete("/api/account/sessions/:id", async (request, reply) => {
     store.deleteSession(owner(request), getId(request));
-    if (getId(request) === request.sessionId) reply.clearCookie("octopi_session", { path: "/" });
+    if (getId(request) === request.sessionId) reply.clearCookie(sessionCookie.name, sessionCookie.options);
     return reply.code(204).send();
   });
   app.post("/api/account/password", { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (request, reply) => {
@@ -362,7 +365,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   });
   app.delete("/api/workspaces/:id/agents/:agentId", async (request, reply) => {
     const { id, agentId } = workspaceAgentParams.parse(request.params);
-    collaboration.unpublishAgent(owner(request), id, agentId);
+    runs.unpublishAgent(owner(request), id, agentId);
     return reply.code(204).send();
   });
   app.get("/api/conversations", async (request) => {
@@ -411,7 +414,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     const poll = () => {
       if (reply.raw.destroyed || reply.raw.writableEnded || reply.raw.writableNeedDrain) return;
       try {
-        const session = store.getSession(request.cookies.octopi_session ?? "", config.entra?.tenantId);
+        const session = store.getSession(request.cookies[sessionCookie.name] ?? "", config.entra?.tenantId);
         const current = session && collaboration.conversation(userId, id);
         if (!current) {
           reply.raw.end(`data: ${JSON.stringify({ type: "revoked" })}\n\n`);
@@ -487,7 +490,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     let heartbeat = Date.now();
     const readEvents = () => {
       if (backpressure || reply.raw.destroyed || reply.raw.writableEnded) return;
-      if (!store.getSession(request.cookies.octopi_session ?? "", config.entra?.tenantId) ||
+      if (!store.getSession(request.cookies[sessionCookie.name] ?? "", config.entra?.tenantId) ||
         !collaboration.conversation(userId, conversationId)) {
         reply.raw.write(`data: ${JSON.stringify({ type: "error", message: "Session or conversation access expired.", cancelled: false })}\n\n`);
         reply.raw.end();

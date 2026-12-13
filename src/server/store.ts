@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
-  agentSchema, connectionCheckSchema, mcpSchema, preferencesSchema, providerSchema, runEventSchema, runSummarySchema,
+  agentSchema, connectionCheckSchema, conversationAgentSchema, mcpSchema, preferencesSchema, providerSchema, runEventSchema, runSummarySchema,
 } from "../shared/contracts.ts";
 import type {
   AgentInput, AgentView, ChatMessageView, ConversationDestination, ConversationView, McpInput, McpView,
@@ -29,11 +29,12 @@ const conversationRow = z.object({
 });
 const runRow = z.object({
   id: z.string(), userId: z.string(), conversationId: z.string(), assistantMessageId: z.string(),
+  submittedBy: z.string().nullable(),
   input: z.string(), status: z.enum(["queued", "running", "awaiting-approval", "completed", "failed", "cancelled"]),
 });
 export type RunRecord = z.infer<typeof runRow>;
 const runSelect = `SELECT r.id,c.user_id AS userId,r.conversation_id AS conversationId,
-  r.assistant_message_id AS assistantMessageId,r.input,r.status FROM runs r
+  r.assistant_message_id AS assistantMessageId,r.submitted_by AS submittedBy,r.input,r.status FROM runs r
   JOIN conversations c ON c.id=r.conversation_id`;
 
 const messageSchema = z.discriminatedUnion("role", [
@@ -397,11 +398,11 @@ export class Store {
     this.collaboration.validateRules({ memberModeration });
     const agent = team?.agent ?? this.getAgent(userId, agentId);
     const id = randomUUID();
-    this.db.prepare(`INSERT INTO conversations(id,user_id,agent_id,provider_id,agent_json,title,updated_at,workspace_id,shared,member_moderation)
-      VALUES (?,?,?,?,?,?,?,?,?,?)`)
+    this.db.prepare(`INSERT INTO conversations(id,user_id,agent_id,provider_id,agent_json,title,updated_at,workspace_id,shared,member_moderation,collaborative_history)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
       .run(id, team?.ownerId ?? userId, agentId, agent.providerId, JSON.stringify(agent), "New conversation", Date.now(),
         destination.scope === "workspace" ? destination.workspaceId : null, Number(destination.scope === "shared"),
-        memberModeration === undefined ? null : Number(memberModeration));
+        memberModeration === undefined ? null : Number(memberModeration), Number(destination.scope !== "private"));
     return id;
   }
 
@@ -421,8 +422,8 @@ export class Store {
       const view = conversationRow.parse(row);
       const access = this.collaboration.conversation(userId, view.id);
       if (!access) return [];
-      const { scope, workspaceId, owner, canModerate, memberModeration, queued } = access;
-      return [{ ...view, collaboration: { scope, workspaceId, owner, canModerate, memberModeration, queued } }];
+      const { scope, workspaceId, owner, canModerate, memberModeration, queued, readOnly } = access;
+      return [{ ...view, collaboration: { scope, workspaceId, owner, canModerate, memberModeration, queued, readOnly } }];
     });
   }
 
@@ -451,7 +452,7 @@ export class Store {
       FROM messages m LEFT JOIN users u ON u.id=m.author_id WHERE m.conversation_id=? ORDER BY m.rowid`)
       .all(Number(access.scope !== "private"), access.ownerId, id));
     const activeRun: RunView | null = conversation.activeRunId ? this.getRun(userId, conversation.activeRunId) : null;
-    return { conversation, agent, messages, activeRun };
+    return { conversation, agent: access.owner ? agent : conversationAgentSchema.parse(agent), messages, activeRun };
   }
 
   deleteConversation(userId: string, id: string) {
@@ -476,6 +477,7 @@ export class Store {
     return this.transaction(() => {
       const access = this.collaboration.requireConversation(userId, conversationId);
       if (access.scope === "private") throw new HttpError(409, "This conversation does not accept queued turns.");
+      if (access.readOnly) throw new HttpError(409, "This conversation is read-only because the team agent was unpublished.");
       this.collaboration.requireScope(userId, access.scope);
       this.collaboration.requireScope(access.ownerId, access.scope);
       if (access.queued >= 20) throw new HttpError(429, "This conversation already has 20 queued turns.");
@@ -486,7 +488,7 @@ export class Store {
   private insertTurn(ownerId: string, submittedBy: string, conversationId: string, input: string, queued: boolean): RunRecord {
     const now = Date.now();
     const run: RunRecord = {
-      id: randomUUID(), userId: ownerId, conversationId, assistantMessageId: randomUUID(), input,
+      id: randomUUID(), userId: ownerId, submittedBy, conversationId, assistantMessageId: randomUUID(), input,
       status: queued ? "queued" : "running",
     };
     const insert = this.db.prepare("INSERT INTO messages(id,conversation_id,role,content,status,author_id) VALUES (?,?,?,?,?,?)");
@@ -502,9 +504,11 @@ export class Store {
 
   readyQueuedRuns() {
     return this.db.prepare(`SELECT r.id,r.submitted_by AS submittedBy,c.user_id AS ownerId,r.conversation_id AS conversationId
-      FROM runs r JOIN conversations c ON c.id=r.conversation_id WHERE r.status='queued' AND NOT EXISTS(
+      FROM runs r JOIN conversations c ON c.id=r.conversation_id WHERE r.status='queued' AND (
+        (c.workspace_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM workspace_agents a WHERE a.workspace_id=c.workspace_id AND a.id=c.agent_id))
+        OR NOT EXISTS(
         SELECT 1 FROM runs earlier WHERE earlier.conversation_id=r.conversation_id AND
-          (earlier.status IN ('running','awaiting-approval') OR (earlier.status='queued' AND earlier.rowid<r.rowid)))
+          (earlier.status IN ('running','awaiting-approval') OR (earlier.status='queued' AND earlier.rowid<r.rowid))))
       ORDER BY r.rowid`).all().map((row) => z.object({
         id: z.string(), submittedBy: z.string().nullable(), ownerId: z.string(), conversationId: z.string(),
       }).parse(row));
@@ -513,6 +517,9 @@ export class Store {
   promoteRun(ownerId: string, id: string) {
     return this.transaction(() => {
       const run = this.getRun(ownerId, id);
+      if (this.collaboration.requireConversation(ownerId, run.conversationId).readOnly) {
+        throw new HttpError(409, "This conversation is read-only because the team agent was unpublished.");
+      }
       const now = Date.now();
       this.db.prepare("UPDATE runs SET status='running',started_at=? WHERE id=?").run(now, id);
       this.db.prepare("UPDATE messages SET status='pending' WHERE id=?").run(run.assistantMessageId);

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
-export const schemaVersion = 2;
+export const schemaVersion = 3;
 
 export function migrate(db: DatabaseSync) {
   const version = z.object({ user_version: z.number() }).parse(db.prepare("PRAGMA user_version").get()).user_version;
@@ -62,6 +62,13 @@ export function migrate(db: DatabaseSync) {
         return_to TEXT NOT NULL, expires_at INTEGER NOT NULL
       );
       PRAGMA user_version = 2;
+    `);
+    if (version < 3) db.exec(`
+      ALTER TABLE conversations ADD COLUMN collaborative_history INTEGER NOT NULL DEFAULT 0 CHECK(collaborative_history IN (0,1));
+      UPDATE conversations AS c SET collaborative_history=1 WHERE c.shared=1 OR c.workspace_id IS NOT NULL OR EXISTS (
+        SELECT 1 FROM runs r WHERE r.conversation_id=c.id AND r.submitted_by<>c.user_id
+      );
+      PRAGMA user_version = 3;
     `);
     db.exec("COMMIT");
   } catch (error) {

@@ -120,7 +120,8 @@ Open http://localhost:5173. Vite proxies `/api` to port 3000.
 - Shared conversations and team agents use their owner's provider and tool
   connections. Members never receive raw connection credentials, but shared
   history includes visible tool arguments, results, and traces. Only share with
-  people you trust. All tools in collaborative runs require per-call approval.
+  people you trust. All tools in collaborative runs require per-call approval,
+  even after a shared conversation is made private.
   The owner retains control of approvals and cancellation and can delegate
   those actions subject to policy. Team editors cannot change which tools
   are enabled or access the owner's credentials.
@@ -143,6 +144,12 @@ limits, an explicit conversation rule overrides the workspace rule, which overri
 the server default. A workspace owner controls agent publication. To delegate edits,
 assign the editor role and enable or inherit agent editing. Integrated mode also
 requires the corresponding Entra roles.
+
+Members see only summary metadata for conversational agents; the workspace
+catalog shows published instructions only to users authorized to edit them.
+Unpublishing leaves existing team history readable, rejects new turns, cancels
+queued turns, and sends a cancellation signal to active runs. Cancellation
+cannot undo a tool action that already took effect.
 
 ### Microsoft Entra ID
 
@@ -168,8 +175,10 @@ against the configured tenant. No Microsoft Graph permissions are needed.
 Local password sign-in is disabled in Entra mode. Entra identities are keyed by
 tenant and object ID, never linked automatically by username or email. Users
 must sign in once before they can be added by their displayed Octopi username.
-Role changes take effect in Octopi when a new ID token is received on sign-in;
-Octopi sessions expire no later than their ID token. Keep the existing database
+When a new validated ID token shows a role change, Octopi revokes the account's
+previous sessions. This is not continuous revocation; Octopi sessions expire
+no later than their ID token. HTTPS users must sign in again when upgrading
+from a version that issued unprefixed authentication cookies. Keep the existing database
 and encryption key when upgrading, but expect Entra users and standalone users
 to have separate accounts and data.
 
@@ -375,6 +384,7 @@ See [.env.example](./.env.example). Setup normally creates `.env` for you.
 | `OCTOPI_ALLOWED_ORIGINS` | Exact comma-separated outbound origins; initially OpenAI, Anthropic, and xAI |
 | `OCTOPI_TRUST_PROXY` | Unset; optionally a trusted proxy address/CIDR |
 | `OCTOPI_COLLABORATION_POLICY` | Optional JSON scope and delegation limits |
+| `OCTOPI_ISOLATED_TOOLS` | Optional JSON tool catalog; disabled by default |
 | `OCTOPI_AUTH_MODE` | `standalone`; use `entra` for tenant-managed OIDC sign-in |
 | `OCTOPI_ENTRA_TENANT_ID` | Directory tenant ID; required in Entra mode |
 | `OCTOPI_ENTRA_CLIENT_ID` | Web application client ID; required in Entra mode |
@@ -386,6 +396,38 @@ credentials, query-string secrets, and fragments are rejected; place MCP secrets
 in authentication headers. Outbound redirects are disabled. The operator must
 only allow trusted origins; allowing internal HTTP endpoints intentionally grants
 the server access to them.
+
+### Isolated custom tools
+
+Custom tools are off by default. To enable them, run Octopi on Linux as a
+dedicated unprivileged account with local `/usr/bin/podman` (4.9 or newer),
+subordinate UID/GID mappings and working rootless cgroups v2. The standard
+Octopi application container does not include this runner. Do not mount a
+container engine socket into the application image to enable it.
+
+Build or load reviewed tool images into that account's local image store.
+Use `podman image inspect --format '{{.Id}}' <image>` to get each immutable
+image ID, with the `sha256:` prefix. Set `OCTOPI_ISOLATED_TOOLS` to a JSON
+array of objects with `name`, `description`, `inputSchema` (a JSON Schema
+object), and `image` (the image ID). Restart Octopi and enable the installed
+tool on the agent. Octopi never pulls images at invocation time. Server
+embedders must migrate previous `createApp({ tools })` callbacks to images;
+the standalone SDK's in-process API remains intended for trusted code.
+
+Each tool entrypoint reads one JSON object from stdin and writes its text result
+to stdout. Use an absolute entrypoint and don't embed credentials in the image.
+The runner passes only the approved arguments, with no tool credentials,
+host data mounts, or network access. It uses a new non-root container per call,
+a read-only root filesystem, bounded temporary space, and CPU, memory, process,
+I/O and runtime limits. Octopi rechecks authorization at dispatch and removes
+the container when the call ends or is cancelled. If cleanup fails, inspect
+and remove the named container under the service account before restarting
+Octopi; the runner declines further calls until restart.
+
+This boundary is for operator-reviewed images, not arbitrary tenant code.
+The runtime and host kernel remain trusted. Remote MCP execution is unchanged
+and remains subject to the outbound-origin policy. Tool arguments and results
+can be recorded in run history, so do not pass secrets in tool inputs.
 
 ### Containers
 
@@ -416,7 +458,7 @@ Do not copy `.env` into the image.
   directory (including Copilot state), or use a consistent SQLite backup method.
   A missing/wrong key cannot decrypt existing credentials.
 - Account provisioning is operator-controlled in standalone mode and assignment-controlled
-  in Entra mode. Add account recovery, audit retention, quota/billing policies, external sandboxes,
+  in Entra mode. Add account recovery, audit retention, quota/billing policies,
   and distributed jobs before broader production rollout as your use requires.
 - MCP resources are accessed through tools exposed by the configured server;
   direct file ingestion, MCP OAuth flows, and legacy SSE transports are not
@@ -511,6 +553,13 @@ used or requested by the automated suite.
 `npm test` runs the native Node runtime/API/CLI suite. `npm run test:web` runs
 React DOM, PWA service-worker, and microsite interaction tests. The SDK and HTTP
 boundaries use isolated fixtures, not a logged-in host account.
+
+The Linux CI job also runs `npm run test:isolation` against a real rootless
+Podman runtime. To run it on a compatible Linux host, build the fixture under
+[tests/tool-isolation](./tests/tool-isolation), set `OCTOPI_TEST_TOOL_IMAGE` to its
+local image ID, and set `OCTOPI_WORKER_TEST_SECRET` to a nonsecret marker.
+The test checks the read-only filesystem, network namespace, privileges,
+environment, output limit, deadline, and cancellation cleanup.
 
 `npm run test:coverage` requires **85% lines, branches, and functions independently
 in each product area**:

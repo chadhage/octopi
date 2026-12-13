@@ -9,6 +9,7 @@ import type { AgentBackend, RunResult, Tool, ToolCall } from "../core/types.ts";
 import type { ServerConfig } from "./config.ts";
 import { restrictedFetch } from "./config.ts";
 import { HttpError } from "./errors.ts";
+import { entraRoles } from "./collaboration.ts";
 import type { RunRecord, Store } from "./store.ts";
 
 export type BackendFactory = (provider: ReturnType<Store["getProvider"]>, userId: string) => AgentBackend;
@@ -25,7 +26,7 @@ export class RunManager {
   readonly tools: Tool[];
   readonly backendFactory: BackendFactory;
   readonly fetch: typeof globalThis.fetch;
-  readonly tasks = new Map<string, { userId: string; controller: AbortController; done: Promise<void> }>();
+  readonly tasks = new Map<string, { userId: string; conversationId: string; controller: AbortController; done: Promise<void> }>();
   readonly approvals = new Map<string, Approval>();
   readonly approvalTimeout: number;
   private closing = false;
@@ -69,12 +70,24 @@ export class RunManager {
     }
     if (this.atCapacity(userId)) throw new HttpError(429, "At most four runs may be active per user.");
     const run = this.store.beginRun(userId, conversationId, input);
-    this.launch(run);
+    this.launch(run, !!access.collaborativeHistory);
     return run;
   }
 
   private atCapacity(userId: string) {
     return [...this.tasks.values()].filter((task) => task.userId === userId).length >= 4;
+  }
+
+  unpublishAgent(userId: string, workspaceId: string, agentId: string) {
+    this.store.collaboration.unpublishAgent(userId, workspaceId, agentId);
+    for (const task of this.tasks.values()) {
+      if (task.userId !== userId) continue;
+      const access = this.store.collaboration.conversation(userId, task.conversationId);
+      if (access?.workspaceId === workspaceId && access.readOnly) {
+        task.controller.abort(new Error("The team agent was unpublished."));
+      }
+    }
+    this.drainQueue();
   }
 
   private drainQueue() {
@@ -84,16 +97,18 @@ export class RunManager {
     do {
       rejected = false;
       for (const entry of this.store.readyQueuedRuns()) {
-        if (this.atCapacity(entry.ownerId)) continue;
+        const ownerAccess = this.store.collaboration.requireConversation(entry.ownerId, entry.conversationId);
         const access = entry.submittedBy && this.store.collaboration.conversation(entry.submittedBy, entry.conversationId);
         const options = this.store.collaboration.options(entry.ownerId);
-        if (!access || access.scope === "private" || !(access.scope === "shared" ? options.shared : options.workspaces)) {
+        if (ownerAccess.readOnly || !access || access.scope === "private" || !(access.scope === "shared" ? options.shared : options.workspaces)) {
           const run = this.store.getRun(entry.ownerId, entry.id);
           this.store.finishRun(run, "cancelled", { type: "error", cancelled: true, code: "COLLABORATION_REVOKED",
-            message: "This queued turn was cancelled because collaboration access changed." });
+            message: ownerAccess.readOnly ? "This queued turn was cancelled because the team agent was unpublished." :
+              "This queued turn was cancelled because collaboration access changed." });
           rejected = true;
           continue;
         }
+        if (this.atCapacity(entry.ownerId)) continue;
         this.launch(this.store.promoteRun(entry.ownerId, entry.id), true);
       }
     } while (rejected);
@@ -107,7 +122,7 @@ export class RunManager {
     }).catch((error: unknown) => {
       this.logger.error({ runId: run.id, err: error }, "Could not persist run outcome");
     });
-    this.tasks.set(run.id, { userId: run.userId, controller, done });
+    this.tasks.set(run.id, { userId: run.userId, conversationId: run.conversationId, controller, done });
   }
 
   private async execute(run: RunRecord, controller: AbortController, collaborative: boolean) {
@@ -117,10 +132,28 @@ export class RunManager {
     let result: RunResult | undefined;
     let failure: unknown;
     try {
+      signal.throwIfAborted();
       const agent = this.store.conversation(run.userId, run.conversationId);
       const provider = this.store.getProvider(run.userId, agent.providerId);
       if (provider.apiKey) secrets.push(provider.apiKey);
-      const tools = [...this.tools];
+      const tools: Tool[] = this.tools.map((tool) => ({
+        ...tool,
+        execute: (args, signal) => {
+          const { collaboration } = this.store;
+          const owner = collaboration.requireConversation(run.userId, run.conversationId);
+          if (owner.readOnly || !run.submittedBy ||
+            !collaboration.hasRole(run.userId, entraRoles.user) ||
+            !collaboration.hasRole(run.submittedBy, entraRoles.user) ||
+            !collaboration.conversation(run.submittedBy, run.conversationId)) {
+            throw new HttpError(403, "Isolated tool execution is no longer authorized.");
+          }
+          if (owner.scope !== "private") {
+            collaboration.requireScope(run.userId, owner.scope);
+            collaboration.requireScope(run.submittedBy, owner.scope);
+          }
+          return tool.execute(args, signal);
+        },
+      }));
       for (const server of this.store.listMcp(run.userId)) {
         if (!agent.enabledTools.some((name) => name.startsWith(mcpToolPrefix(server.id)))) continue;
         const settings = this.store.getMcp(run.userId, server.id);

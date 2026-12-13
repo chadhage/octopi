@@ -8,8 +8,8 @@ import type { ServerConfig } from "./config.ts";
 import { sessionHash } from "./crypto.ts";
 import { HttpError } from "./errors.ts";
 import type { Store } from "./store.ts";
+import { entraFlowCookieFor, sessionCookieFor } from "./auth-cookies.ts";
 
-const cookie = "octopi_entra_flow";
 const path = "/api/auth/entra";
 const claimsSchema = z.object({
   tid: z.string().uuid().transform((value) => value.toLowerCase()),
@@ -22,10 +22,15 @@ type Claims = z.infer<typeof claimsSchema>;
 
 function provision(store: Store, claims: Claims) {
   return store.transaction(() => {
-    const row = store.db.prepare("SELECT user_id AS id FROM entra_identities WHERE tenant_id=? AND object_id=?")
+    const row = store.db.prepare("SELECT user_id AS id,roles FROM entra_identities WHERE tenant_id=? AND object_id=?")
       .get(claims.tid, claims.oid);
     if (row) {
       const id = z.string().parse(row.id);
+      const previous = new Set(z.array(z.string()).parse(JSON.parse(z.string().parse(row.roles))));
+      const current = new Set(claims.roles);
+      if (previous.size !== current.size || [...current].some((role) => !previous.has(role))) {
+        store.db.prepare("DELETE FROM sessions WHERE user_id=?").run(id);
+      }
       store.db.prepare("UPDATE entra_identities SET roles=? WHERE user_id=?").run(JSON.stringify(claims.roles), id);
       return store.getUser(id);
     }
@@ -42,8 +47,8 @@ function provision(store: Store, claims: Claims) {
 export function registerEntra(app: FastifyInstance, store: Store, config: ServerConfig, fetch?: typeof globalThis.fetch) {
   const entra = config.entra;
   if (!entra) return;
-  const secure = config.publicOrigin.startsWith("https://");
-  const cookieOptions = { path, secure, httpOnly: true, sameSite: "lax" as const };
+  const { name: cookie, options: cookieOptions } = entraFlowCookieFor(config.publicOrigin);
+  const sessionCookie = sessionCookieFor(config.publicOrigin);
   const authority = "https://login.microsoftonline.com";
   const issuer = new URL(`/${entra.tenantId}/v2.0`, authority);
   const redirect = new URL(`${path}/callback`, config.publicOrigin);
@@ -105,12 +110,10 @@ export function registerEntra(app: FastifyInstance, store: Store, config: Server
     const user = provision(store, claims);
     if (!claims.roles.includes(entraRoles.user)) throw new HttpError(403, "Your Entra account is not assigned the Octopi.User role.");
     const session = store.createSession(user.id, request.headers["user-agent"] ?? "Entra sign-in", claims.exp * 1_000);
-    const previous = request.cookies.octopi_session;
+    const previous = request.cookies[sessionCookie.name];
     const authenticated = previous && store.getSession(previous, entra.tenantId);
     if (authenticated) store.deleteSession(authenticated.id, authenticated.sessionId);
-    reply.setCookie("octopi_session", session.token, {
-      httpOnly: true, secure, sameSite: "strict", path: "/", expires: new Date(session.expiresAt),
-    });
+    reply.setCookie(sessionCookie.name, session.token, { ...sessionCookie.options, expires: new Date(session.expiresAt) });
     return reply.redirect(flow.returnTo);
   });
 }

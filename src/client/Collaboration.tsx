@@ -12,7 +12,7 @@ export type CollaborationOptions = z.infer<typeof collaborationOptionsSchema>;
 export type Workspace = z.infer<typeof workspaceViewSchema>;
 type WorkspaceDetail = z.infer<typeof workspaceDetailSchema>;
 type Member = z.infer<typeof memberViewSchema>;
-type SharedAgent = WorkspaceDetail["agents"][number];
+type SharedAgent = Extract<WorkspaceDetail["agents"][number], { instructions: string }>;
 
 export function destinationKey(destination?: ConversationDestination) {
   return destination?.scope === "workspace" ? destination.workspaceId : destination?.scope ?? "";
@@ -206,12 +206,13 @@ function WorkspaceContent({ id, agents, options, onCreate, onUpdated }: {
           <div className="button-group">
             <button className="button secondary small-button" disabled={!options.workspaces}
               onClick={() => onCreate(agent.id, { scope: "workspace", workspaceId: id })}>Start team conversation</button>
-            {detail.workspace.canEditAgents && <button className="button secondary small-button" onClick={() => setEditing(agent)}>Edit agent</button>}
+            {detail.workspace.canEditAgents && "instructions" in agent &&
+              <button className="button secondary small-button" onClick={() => setEditing(agent)}>Edit agent</button>}
             {owner && <button className="button secondary small-button" disabled={busy}
               onClick={() => void perform(() => write(`${base}/agents/${agent.id}`, "DELETE", noContent))}>Unpublish</button>}
           </div>
         </li>)}</ul>
-        {editing && <AgentEdit key={editing.id} agent={editing} busy={busy} onClose={() => setEditing(undefined)}
+        {editing && detail.workspace.canEditAgents && <AgentEdit key={editing.id} agent={editing} busy={busy} onClose={() => setEditing(undefined)}
           save={(changes) => void perform(async () => {
             await write(`${base}/agents/${editing.id}`, "PUT", noContent, changes); setEditing(undefined);
           })} />}

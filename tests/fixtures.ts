@@ -6,6 +6,7 @@ import type { AgentDefinition, BackendRequest, RunResult } from "../src/core/typ
 import type { ServerConfig } from "../src/server/config.ts";
 import { hashPassword } from "../src/server/crypto.ts";
 import type { Store } from "../src/server/store.ts";
+import type { IsolatedToolDefinition, PodmanCommand } from "../src/server/tool-runner.ts";
 
 export const password = "Local-fixture-password-123!";
 export const agent: AgentDefinition = {
@@ -22,6 +23,18 @@ export function config(database = ":memory:", encryptionKey = randomBytes(32)): 
     staticDirectory: resolve("tests", "no-static-files"),
     copilotDirectory: resolve("tests", "unused-copilot-state"),
   };
+}
+
+export function isolatedToolFixture(name: string, execute: (input: string, signal: AbortSignal) => Promise<string>) {
+  const tool: IsolatedToolDefinition = {
+    name, description: "Fixture tool", inputSchema: { type: "object" }, image: `sha256:${"a".repeat(64)}`,
+  };
+  const toolCommand: PodmanCommand = async ([verb], options) => {
+    if (verb === "info") return "true v2";
+    if (verb === "start" && options?.input !== undefined && options.signal) return execute(options.input, options.signal);
+    return "";
+  };
+  return { config: { ...config(), isolatedTools: [tool] }, toolCommand };
 }
 
 export async function account(store: Store, username = "alice") {
