@@ -43,7 +43,7 @@ test("given an approved invocation, only its arguments enter a constrained one-u
   const name = create.args.find((argument) => argument.startsWith("--name="))?.slice(7);
   assert.ok(name);
   assert.deepEqual(start, { args: ["start", "--attach", "--interactive", name], input: JSON.stringify(argumentsOnly) });
-  assert.deepEqual(remove.args, ["rm", "--force", "--ignore", name]);
+  assert.deepEqual(remove.args, ["rm", "--force", "--time=0", "--ignore", name]);
   await assert.rejects(lookup.execute({ oversize: "x".repeat(65_536) }, new AbortController().signal), /64 KiB/);
   assert.equal(calls.length, 4);
 });

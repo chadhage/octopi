@@ -79,7 +79,7 @@ export async function createIsolatedTools(
         throw new Error("Isolated tool failed, exceeded its limits, or could not be started.");
       } finally {
         try {
-          await command(["rm", "--force", "--ignore", name]);
+          await command(["rm", "--force", "--time=0", "--ignore", name]);
         } catch {
           cleanupUncertain = true;
           cleanupFailed(name);
