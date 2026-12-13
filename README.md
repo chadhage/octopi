@@ -1,8 +1,8 @@
 # Octopi
 
 A provider-neutral agent harness framework with a persistent server and an
-installable, responsive web workspace. Define an agent once and continue its
-conversations from a desktop, tablet, or phone connected to your server.
+installable, responsive web workspace. Continue your own conversations across
+devices, share a chat live, or collaborate with published agents in a team workspace.
 
 [Explore the Octopi microsite](https://chadhage.github.io/octopi/) for the why,
 what, who, where, when, and how.
@@ -45,8 +45,9 @@ is not a verified connection. Sending a verification message is optional outside
 the guided flow, requires an explicit authorization checkbox, and may incur
 provider charges. No model tests run automatically.
 
-There are no seeded agents, shared provider credentials, or public registration.
-Create additional accounts by running setup again with a different username.
+There are no seeded agents, bundled provider credentials, or public registration.
+In standalone mode, create additional accounts by running setup again with a different username.
+For organization-managed sign-in, see [Microsoft Entra ID](#microsoft-entra-id).
 For unattended setup, supply `OCTOPI_SETUP_PASSWORD` through a secret environment
 variable; do not put passwords in command arguments or source control.
 
@@ -69,9 +70,9 @@ Open http://localhost:5173. Vite proxies `/api` to port 3000.
   smoke tests with tools disabled, actionable failure codes, and verification
   tied to the exact saved configuration/model. Editing a connection invalidates
   old checks; catalog discovery alone never marks inference as verified.
-- **Server:** local accounts, HTTP-only device sessions, per-user ownership,
-  SQLite persistence, encrypted credentials, authenticated APIs, and replayable
-  server-sent events.
+- **Server:** standalone accounts or optional single-tenant Entra sign-in,
+  HTTP-only device sessions, SQLite persistence, encrypted credentials,
+  authenticated APIs, and replayable run events.
 - **Persistent runs:** changing devices or closing a browser does not cancel
   server-side work. Reopen the conversation to replay events and answer pending
   approvals. Server restarts mark interrupted runs as failed, never replay tools.
@@ -81,6 +82,8 @@ Open http://localhost:5173. Vite proxies `/api` to port 3000.
 - **Workspace:** agent/provider/MCP editors, chat, approval controls, password
   changes, revocable device sessions, and server-stored appearance/default-agent
   preferences.
+- **Multiplayer:** private-by-default conversations, individually shared chats,
+  and team workspaces with published agents, live updates, and queued turns.
 - **Guided onboarding:** readiness checks, repairable connection setup,
   model verification, opt-in templates, and creation of a first conversation.
 - **Run inspector:** persistent event timelines, tool arguments/results, approval
@@ -94,7 +97,83 @@ Open http://localhost:5173. Vite proxies `/api` to port 3000.
   public application shell is cached. Chat and configuration require connectivity;
   authenticated API responses are never placed in the service-worker cache.
 
-### Provider configuration
+## Multiplayer
+
+- Choose **Private conversation**, **Shared conversation**, or a **Team** in the
+  new-conversation selector. Set a default under **Account & preferences**.
+- For an individual conversation, open **Share**, enable sharing if needed, and
+  add people by their Octopi username. Adding someone grants access immediately;
+  they can open the conversation from their list or by its URL. Existing history
+  and tool output become visible to members. Making a conversation private
+  removes its member grants.
+- Under **Team workspaces**, create a team, add members, and publish an agent
+  from your personal workspace. Team members can start and join conversations
+  with published agents. An eligible editor can change a team's copy of an
+  agent's name, description, and instructions for future conversations. Editing
+  does not change its provider, model, tools, or the original personal agent.
+- Participants can submit while the agent is working. The server persists up to
+  20 waiting turns per conversation and executes them in accepted order, one
+  turn at a time, with earlier turns in context. Usernames identify messages.
+  Live conversation updates announce new turns, and the run stream delivers
+  replies and approvals. Removing a member closes their streams and prevents
+  their waiting turns from starting. An already started run may finish.
+- Shared conversations and team agents use their owner's provider and tool
+  connections. Members never receive raw connection credentials, but shared
+  history includes visible tool arguments, results, and traces. Only share with
+  people you trust. All tools in collaborative runs require per-call approval.
+  The owner retains control of approvals and cancellation and can delegate
+  those actions subject to policy. Team editors cannot change which tools
+  are enabled or access the owner's credentials.
+
+### Collaboration policy
+
+`OCTOPI_COLLABORATION_POLICY` is an optional JSON object:
+
+| Property | Default | Effect |
+| --- | --- | --- |
+| `scopes` | `["shared","workspace"]` | Allowed collaboration modes; private chats always work |
+| `defaultScope` | `"private"` | Default for users with no preference; can also be `"shared"` |
+| `memberModeration` | `true` | Whether owners may delegate tool decisions and cancellation |
+| `memberAgentEditing` | `true` | Whether owners may delegate editing to workspace editors |
+| `defaultMemberModeration` | `false` | Inherited delegation default when the workspace/conversation does not specify one |
+| `defaultMemberAgentEditing` | `false` | Inherited editing default when the workspace does not specify one |
+
+On standalone servers the operator's policy sets the upper limits. Within those
+limits, an explicit conversation rule overrides the workspace rule, which overrides
+the server default. A workspace owner controls agent publication. To delegate edits,
+assign the editor role and enable or inherit agent editing. Integrated mode also
+requires the corresponding Entra roles.
+
+### Microsoft Entra ID
+
+To use organization-managed sign-in, register a **single-tenant Web** application
+in Microsoft Entra ID. Set its redirect URI to
+`<OCTOPI_PUBLIC_ORIGIN>/api/auth/entra/callback`, enable **Assignment required**
+on the enterprise application, and define and assign these app roles for users
+or eligible groups:
+
+| App role value | Grants |
+| --- | --- |
+| `Octopi.User` | Sign in and use a private workspace |
+| `Octopi.Collaborate` | Create or join shared chats and teams, subject to server policy and membership |
+| `Octopi.Moderator` | Act on delegated tool approvals and cancellation |
+| `Octopi.AgentEditor` | Edit published agent definitions when delegated and assigned workspace editor |
+
+Set `OCTOPI_AUTH_MODE=entra`, `OCTOPI_ENTRA_TENANT_ID`,
+`OCTOPI_ENTRA_CLIENT_ID`, and inject `OCTOPI_ENTRA_CLIENT_SECRET` as a secret. Use
+the configured origin to open Octopi. HTTPS is required except on loopback.
+Octopi uses the authorization-code flow with PKCE and validates the ID token
+against the configured tenant. No Microsoft Graph permissions are needed.
+
+Local password sign-in is disabled in Entra mode. Entra identities are keyed by
+tenant and object ID, never linked automatically by username or email. Users
+must sign in once before they can be added by their displayed Octopi username.
+Role changes take effect in Octopi when a new ID token is received on sign-in;
+Octopi sessions expire no later than their ID token. Keep the existing database
+and encryption key when upgrading, but expect Entra users and standalone users
+to have separate accounts and data.
+
+## Provider configuration
 
 | Connection | Protocol | Base URL | Credential |
 | --- | --- | --- | --- |
@@ -201,9 +280,10 @@ domains are not aliases. Production always requires the exact public origin.
 | Routes | Purpose |
 | --- | --- |
 | `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/logout` | Sign-in lifecycle |
-| `GET/PUT /api/preferences` | Appearance and default agent |
+| `GET /api/auth/mode`, `GET /api/auth/entra/start`, `GET /api/auth/entra/callback` | Public sign-in mode and the Entra redirect flow when configured |
+| `GET/PUT /api/preferences` | Appearance, default agent, and default conversation destination |
 | `GET /api/account/sessions`, `DELETE /api/account/sessions/:id` | Device sessions |
-| `POST /api/account/password` | Change password and revoke other devices |
+| `POST /api/account/password` | Standalone only: change password and revoke other devices |
 | `GET/POST /api/providers`, `PUT/DELETE /api/providers/:id` | Model connections |
 | `GET /api/providers/:id/models` | Discover a catalog where supported; otherwise an explicit unsupported response |
 | `GET /api/providers/:id/verification?model=...` | Current check for the exact saved configuration/model |
@@ -213,21 +293,39 @@ domains are not aliases. Production always requires the exact public origin.
 | `GET/POST /api/mcp`, `PUT/DELETE /api/mcp/:id` | Remote MCP connections |
 | `POST /api/mcp/:id/tools`, `GET /api/tools` | MCP discovery / installed tools |
 | `GET/POST /api/conversations`, `GET/DELETE /api/conversations/:id` | Conversations |
+| `PUT /api/conversations/:id/sharing`, `GET/PUT /api/conversations/:id/members`, `DELETE /api/conversations/:id/members/:memberId` | Conversation policy and member grants |
+| `GET /api/conversations/:id/live` | Authenticated SSE notifications to reload shared conversation state |
+| `POST /api/workspaces`, `GET/PUT /api/workspaces/:id` | Team workspace creation, details, and policy |
+| `PUT /api/workspaces/:id/members`, `DELETE /api/workspaces/:id/members/:memberId` | Team member grants and roles |
+| `POST /api/workspaces/:id/agents`, `PUT/DELETE /api/workspaces/:id/agents/:agentId` | Publish, edit, and unpublish shared agents |
 | `GET /api/conversations/:id/runs` | Most recent 50 runs, including completed/failed runs |
 | `POST /api/conversations/:id/runs` | Start a turn; returns HTTP 202 and a run ID |
 | `GET /api/runs/:id`, `GET /api/runs/:id/events` | Status and streaming events |
-| `GET /api/runs/:id/trace?after=0` | Owner-only paginated timeline, timestamps, usage, and failures |
+| `GET /api/runs/:id/trace?after=0` | Paginated timeline for authorized conversation participants |
 | `POST /api/runs/:id/approvals/:approvalId` | Approve/deny with `{ "approved": true }` |
 | `POST /api/runs/:id/cancel` | Cancel a run |
 | `GET /api/health` | Public liveness |
 | `GET /api/ready` | Public minimal database/schema/write readiness; HTTP 503 when unavailable |
 | `GET /api/diagnostics` | Authenticated allowlisted operational metadata and your account's counts |
 
+`GET /api/conversations` returns visible `conversations`, `workspaces`, and
+`collaboration` options for the caller. To override the saved destination when
+creating a conversation, send `agentId` and `destination`: `{ "scope": "private" }`,
+`{ "scope": "shared" }`, or `{ "scope": "workspace", "workspaceId": "..." }`.
+For a team conversation, use a published agent ID from that workspace.
+
 SSE events have numeric IDs. Reconnect with `Last-Event-ID` to resume after a
 cursor. Terminal events are `completed` or `error`; errors are not disguised as
 assistant replies. Partial output and failure details remain in history.
-Default limits are four concurrent runs per user, one per conversation, ten
-minutes per run, five minutes per approval, and 1-32 model steps (eight by default).
+The separate conversation `/live` stream sends a `changed` notification on
+connect and when the conversation state changes. Refetch the conversation on
+`changed` and use the run stream for message deltas. On `revoked`, close the
+stream and discard the conversation from the client.
+Default limits are four active runs per credential owner, one per conversation,
+ten minutes per run, five minutes per approval, and 1-32 model steps (eight by default).
+In a shared or team conversation, `POST .../runs` may return a `queued` status
+instead of starting immediately. A restart marks interrupted runs failed without
+replaying tools; never-started queued turns can resume after access is rechecked.
 There are no automatic provider retries that could repeat billable work.
 
 Agent instructions, model, and enabled tools are snapshotted for each new
@@ -239,7 +337,7 @@ credential.
 Open **Run history** in a conversation to inspect previous runs after a reload.
 Trace pages contain up to 100 non-text-delta events and a `nextCursor`; full text
 remains in the conversation. These traces can contain private tool inputs and
-outputs and are not intended as shareable diagnostics. Timing includes preparation
+outputs visible to conversation participants and are not intended as shareable diagnostics. Timing includes preparation
 and approval waits, not just model latency. The separate diagnostic download in
 **Account & preferences** excludes credentials, headers, session tokens, filesystem
 paths, prompts, and tool outputs by construction.
@@ -276,6 +374,11 @@ See [.env.example](./.env.example). Setup normally creates `.env` for you.
 | `OCTOPI_ENCRYPTION_KEY` | Required base64-encoded 32-byte key; generated by setup |
 | `OCTOPI_ALLOWED_ORIGINS` | Exact comma-separated outbound origins; initially OpenAI, Anthropic, and xAI |
 | `OCTOPI_TRUST_PROXY` | Unset; optionally a trusted proxy address/CIDR |
+| `OCTOPI_COLLABORATION_POLICY` | Optional JSON scope and delegation limits |
+| `OCTOPI_AUTH_MODE` | `standalone`; use `entra` for tenant-managed OIDC sign-in |
+| `OCTOPI_ENTRA_TENANT_ID` | Directory tenant ID; required in Entra mode |
+| `OCTOPI_ENTRA_CLIENT_ID` | Web application client ID; required in Entra mode |
+| `OCTOPI_ENTRA_CLIENT_SECRET` | Web application credential; inject through a secret store in Entra mode |
 
 For a custom model or MCP server, append its origin to
 `OCTOPI_ALLOWED_ORIGINS` and restart. Include its port when nonstandard. URL
@@ -293,10 +396,11 @@ docker build -t octopi .
 ```
 
 Supply configuration/keys through your deployment's secret mechanism, an HTTPS
-public origin, and a persistent volume mounted at `/app/data`. Initialize an
-account using `node dist/server/setup.js --username admin` in the same configured
-container/volume before serving users. A supplied `OCTOPI_ENCRYPTION_KEY` prevents
-setup from generating another `.env` file. Do not copy `.env` into the image.
+public origin, and a persistent volume mounted at `/app/data`. In standalone
+mode, initialize an account using `node dist/server/setup.js --username admin`
+in the same configured container/volume. In Entra mode, supply the encryption
+key and Entra settings; assigned users are provisioned when they sign in.
+Do not copy `.env` into the image.
 
 ### Operational boundaries
 
@@ -311,8 +415,8 @@ setup from generating another `.env` file. Do not copy `.env` into the image.
   the encryption key separately. Stop the server before copying its data
   directory (including Copilot state), or use a consistent SQLite backup method.
   A missing/wrong key cannot decrypt existing credentials.
-- Account provisioning is operator-controlled. Add organizational identity,
-  account recovery, audit retention, quota/billing policies, external sandboxes,
+- Account provisioning is operator-controlled in standalone mode and assignment-controlled
+  in Entra mode. Add account recovery, audit retention, quota/billing policies, external sandboxes,
   and distributed jobs before broader production rollout as your use requires.
 - MCP resources are accessed through tools exposed by the configured server;
   direct file ingestion, MCP OAuth flows, and legacy SSE transports are not
@@ -389,7 +493,8 @@ npm run test:e2e
 
 Tests exercise provider protocol streams using local fixtures, real local MCP
 transport, approval denial/expiration, cancellation, account isolation,
-credential redaction, event replay, and restart/device persistence. They do not
+credential redaction, event replay, shared queue recovery, and Entra sign-in
+against a local OIDC fixture. They do not
 require keys or make paid model calls. Live provider connectivity still depends
 on your credentials, entitlement, model ID, and endpoint availability.
 
@@ -397,7 +502,8 @@ Browser tests start a separate clean in-memory server for every journey, use
 only local model/MCP fixtures, and preserve production request limits. They cover
 both loopback addresses, incorrect credentials, guided connection repair and
 verification, opt-in templates, streaming, a second phone-sized session, approval
-and denial, cancellation, reload persistence, run inspection, and diagnostic
+and denial, cancellation, reload persistence, a live queued conversation
+between different accounts, run inspection, and diagnostic
 downloads. Windows uses an installed Microsoft Edge; Linux/macOS need Playwright's
 Chromium (`npx playwright install chromium`). No real provider credentials are
 used or requested by the automated suite.

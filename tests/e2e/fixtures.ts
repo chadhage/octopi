@@ -21,6 +21,7 @@ export const test = base.extend<{ harness: { url: string } }>({
       service = await createApp({ config: settings, logger: false });
       const { app, store } = service;
       await account(store, "browser-test");
+      await account(store, "collaborator");
       app.get("/api/e2e/config", async () => ({
         modelBaseUrl: `${tools.origin}/v1`, mcpUrl: `${tools.origin}/mcp`, toolExecutions: tools.executions(),
       }));

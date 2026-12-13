@@ -51,7 +51,10 @@ export class ApiFixture {
     if (result instanceof Response) return result.clone();
     return result === undefined ? new Response(null, { status: 204 }) : Response.json(result);
   });
-  constructor() { routers.push(this); vi.stubGlobal("fetch", this.fetch); }
+  constructor() {
+    this.on("GET", "/api/auth/mode", { mode: "standalone" });
+    routers.push(this); vi.stubGlobal("fetch", this.fetch);
+  }
   on(method: string, url: string, value: unknown) { return this.handle(method, url, () => value); }
   handle(method: string, url: string, handler: Handler) { this.handlers.set(`${method} ${url}`, handler); return this; }
   workspace() {

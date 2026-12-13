@@ -28,6 +28,7 @@ export class RunManager {
   readonly tasks = new Map<string, { userId: string; controller: AbortController; done: Promise<void> }>();
   readonly approvals = new Map<string, Approval>();
   readonly approvalTimeout: number;
+  private closing = false;
 
   constructor(options: {
     store: Store; config: ServerConfig; logger: FastifyBaseLogger; tools?: Tool[];
@@ -56,21 +57,60 @@ export class RunManager {
         new OpenAIBackend({ ...settings, includeUsage: provider.kind === "openai" });
     });
     this.store.recoverInterruptedRuns();
+    this.drainQueue();
   }
 
   start(userId: string, conversationId: string, input: string) {
-    const activeForUser = [...this.tasks.values()].filter((task) => task.userId === userId).length;
-    if (activeForUser >= 4) throw new HttpError(429, "At most four runs may be active per user.");
+    const access = this.store.collaboration.requireConversation(userId, conversationId);
+    if (access.scope !== "private") {
+      const queued = this.store.enqueueRun(userId, conversationId, input);
+      this.drainQueue();
+      return this.store.getRun(userId, queued.id);
+    }
+    if (this.atCapacity(userId)) throw new HttpError(429, "At most four runs may be active per user.");
     const run = this.store.beginRun(userId, conversationId, input);
-    const controller = new AbortController();
-    const done = Promise.resolve().then(() => this.execute(run, controller)).catch((error: unknown) => {
-      this.logger.error({ runId: run.id, err: error }, "Could not persist run outcome");
-    }).finally(() => { this.tasks.delete(run.id); });
-    this.tasks.set(run.id, { userId, controller, done });
+    this.launch(run);
     return run;
   }
 
-  private async execute(run: RunRecord, controller: AbortController) {
+  private atCapacity(userId: string) {
+    return [...this.tasks.values()].filter((task) => task.userId === userId).length >= 4;
+  }
+
+  private drainQueue() {
+    if (this.closing) return;
+    // Read fresh heads after rejecting stale entries so a revoked submitter cannot block the thread.
+    let rejected: boolean;
+    do {
+      rejected = false;
+      for (const entry of this.store.readyQueuedRuns()) {
+        if (this.atCapacity(entry.ownerId)) continue;
+        const access = entry.submittedBy && this.store.collaboration.conversation(entry.submittedBy, entry.conversationId);
+        const options = this.store.collaboration.options(entry.ownerId);
+        if (!access || access.scope === "private" || !(access.scope === "shared" ? options.shared : options.workspaces)) {
+          const run = this.store.getRun(entry.ownerId, entry.id);
+          this.store.finishRun(run, "cancelled", { type: "error", cancelled: true, code: "COLLABORATION_REVOKED",
+            message: "This queued turn was cancelled because collaboration access changed." });
+          rejected = true;
+          continue;
+        }
+        this.launch(this.store.promoteRun(entry.ownerId, entry.id), true);
+      }
+    } while (rejected);
+  }
+
+  private launch(run: RunRecord, collaborative = false) {
+    const controller = new AbortController();
+    const done = Promise.resolve().then(() => this.execute(run, controller, collaborative)).finally(() => {
+      this.tasks.delete(run.id);
+      this.drainQueue();
+    }).catch((error: unknown) => {
+      this.logger.error({ runId: run.id, err: error }, "Could not persist run outcome");
+    });
+    this.tasks.set(run.id, { userId: run.userId, controller, done });
+  }
+
+  private async execute(run: RunRecord, controller: AbortController, collaborative: boolean) {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(600_000)]);
     const connections: Awaited<ReturnType<typeof connectMcp>>[] = [];
     const secrets: string[] = [];
@@ -89,7 +129,14 @@ export class RunManager {
         connections.push(connection);
         tools.push(...connection.tools);
       }
-      const harness = new Harness({ backend: this.backendFactory(provider, run.userId), tools });
+      const harness = new Harness({
+        backend: this.backendFactory(provider, run.userId),
+        tools: collaborative ? tools.map((tool) => tool.requiresApproval ? tool : {
+          name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
+          ...(tool.displayName !== undefined ? { displayName: tool.displayName } : {}),
+          requiresApproval: true, execute: tool.execute.bind(tool),
+        }) : tools,
+      });
       result = await harness.run({
         agent,
         sessionId: run.conversationId,
@@ -154,7 +201,7 @@ export class RunManager {
   }
 
   decide(userId: string, runId: string, approvalId: string, approved: boolean, actor?: string) {
-    this.store.getRun(userId, runId);
+    this.requireModeration(userId, runId);
     const approval = this.approvals.get(approvalId);
     if (!approval || approval.runId !== runId) throw new HttpError(409, "Approval is no longer pending.");
     if (Date.now() >= approval.expiresAt) {
@@ -165,13 +212,27 @@ export class RunManager {
   }
 
   cancel(userId: string, runId: string) {
-    this.store.getRun(userId, runId);
+    const run = this.requireModeration(userId, runId);
+    if (run.status === "queued") {
+      this.store.finishRun(run, "cancelled", { type: "error", cancelled: true, code: "CANCELLED", message: "Queued turn cancelled." });
+      this.drainQueue();
+      return;
+    }
     const task = this.tasks.get(runId);
     if (!task) throw new HttpError(409, "The run is no longer active.");
     task.controller.abort(new Error("Run cancelled."));
   }
 
+  private requireModeration(userId: string, runId: string) {
+    const run = this.store.getRun(userId, runId);
+    if (!this.store.collaboration.requireConversation(userId, run.conversationId).canModerate) {
+      throw new HttpError(403, "Your policy does not allow you to approve or cancel this run.");
+    }
+    return run;
+  }
+
   async close() {
+    this.closing = true;
     for (const task of this.tasks.values()) task.controller.abort(new Error("Server is shutting down."));
     await Promise.all([...this.tasks.values()].map((task) => task.done));
   }

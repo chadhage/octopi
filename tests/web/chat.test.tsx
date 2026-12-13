@@ -39,6 +39,32 @@ it("the welcome screen offers guided setup or a chosen agent without creating wo
   click(/^Another agent/); expect(callbacks.onCreate).toHaveBeenCalledWith("another");
 });
 
+it("a shared conversation discovers another member's run, permits queuing, and clears on access loss", async () => {
+  const sharedDetail = (running = false) => {
+    const result = detail(running);
+    result.conversation.collaboration = { scope: "shared", workspaceId: null, owner: false, canModerate: false, queued: 0 };
+    const message = result.messages[0];
+    if (message) message.author = "teammate";
+    return result;
+  };
+  const path = `/api/conversations/${conversationId}`;
+  const router = new ApiFixture().on("GET", path, sharedDetail())
+    .on("POST", `${path}/runs`, { ...activeRun, id: "queued", status: "queued" });
+  render(<ChatPanel {...props()} />);
+  const live = await stream();
+  expect(live.url).toBe(`${path}/live`);
+  router.on("GET", path, sharedDetail(true));
+  act(() => live.raw(JSON.stringify({ type: "changed", revision: 1 })));
+  expect(await screen.findByText("teammate")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Cancel run" })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message your agent" }), { target: { value: "Queue my turn" } });
+  click("Send message");
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Message your agent" })).toHaveValue(""));
+  act(() => live.raw(JSON.stringify({ type: "revoked" })));
+  expect(await screen.findByText("You no longer have access to this conversation.")).toBeInTheDocument();
+  expect(screen.queryByText("Fixture question")).not.toBeInTheDocument();
+});
+
 it("conversation loading and send failures remain actionable; keyboard shortcuts do not create duplicate runs", async () => {
   const loading = deferred<ConversationDetail>(), posting = deferred<unknown>();
   const router = new ApiFixture().handle("GET", `/api/conversations/${conversationId}`, () => loading.promise)

@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
-export const schemaVersion = 1;
+export const schemaVersion = 2;
 
 export function migrate(db: DatabaseSync) {
   const version = z.object({ user_version: z.number() }).parse(db.prepare("PRAGMA user_version").get()).user_version;
@@ -11,7 +11,7 @@ export function migrate(db: DatabaseSync) {
   if (version === schemaVersion) return;
   db.exec("BEGIN IMMEDIATE");
   try {
-    db.exec(`
+    if (version < 1) db.exec(`
       ALTER TABLE runs ADD COLUMN started_at INTEGER;
       ALTER TABLE runs ADD COLUMN finished_at INTEGER;
       ALTER TABLE run_events ADD COLUMN created_at INTEGER;
@@ -23,6 +23,45 @@ export function migrate(db: DatabaseSync) {
         PRIMARY KEY(provider_id,model)
       );
       PRAGMA user_version = 1;
+    `);
+    if (version < 2) db.exec(`
+      CREATE TABLE workspaces (
+        id TEXT PRIMARY KEY, owner_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        name TEXT NOT NULL, rules TEXT NOT NULL CHECK(json_valid(rules))
+      );
+      CREATE TABLE workspace_members (
+        workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        role TEXT NOT NULL CHECK(role IN ('member','editor')),
+        PRIMARY KEY(workspace_id,user_id)
+      );
+      CREATE TABLE workspace_agents (
+        id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+        provider_id TEXT NOT NULL REFERENCES resources(id), definition TEXT NOT NULL CHECK(json_valid(definition))
+      );
+      ALTER TABLE conversations ADD COLUMN workspace_id TEXT REFERENCES workspaces(id);
+      ALTER TABLE conversations ADD COLUMN shared INTEGER NOT NULL DEFAULT 0 CHECK(shared IN (0,1));
+      ALTER TABLE conversations ADD COLUMN member_moderation INTEGER CHECK(member_moderation IN (0,1));
+      ALTER TABLE conversations ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+      CREATE INDEX conversations_workspace ON conversations(workspace_id);
+      CREATE TABLE conversation_members (
+        conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY(conversation_id,user_id)
+      );
+      ALTER TABLE messages ADD COLUMN author_id TEXT REFERENCES users(id) ON DELETE SET NULL;
+      ALTER TABLE runs ADD COLUMN submitted_by TEXT REFERENCES users(id) ON DELETE SET NULL;
+      CREATE INDEX queued_runs ON runs(conversation_id) WHERE status='queued';
+      CREATE TABLE entra_identities (
+        user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        tenant_id TEXT NOT NULL, object_id TEXT NOT NULL, roles TEXT NOT NULL CHECK(json_valid(roles)),
+        UNIQUE(tenant_id,object_id)
+      );
+      CREATE TABLE entra_sign_ins (
+        id TEXT PRIMARY KEY, state TEXT NOT NULL, nonce TEXT NOT NULL, verifier TEXT NOT NULL,
+        return_to TEXT NOT NULL, expires_at INTEGER NOT NULL
+      );
+      PRAGMA user_version = 2;
     `);
     db.exec("COMMIT");
   } catch (error) {

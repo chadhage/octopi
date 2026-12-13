@@ -9,9 +9,9 @@ const apiKey = "local-fixture-key-not-a-real-credential";
 const fixtureSchema = z.object({ modelBaseUrl: z.string(), mcpUrl: z.string(), toolExecutions: z.number() });
 const idSchema = z.object({ id: z.string() });
 
-async function login(page: Page, address = "/") {
+async function login(page: Page, address = "/", accountName = username) {
   await page.goto(address);
-  await page.getByLabel("Username", { exact: true }).fill(username);
+  await page.getByLabel("Username", { exact: true }).fill(accountName);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.getByRole("button", { name: "Your account", exact: true })).toBeVisible();
@@ -138,6 +138,47 @@ test("tool approval can be resumed on a phone-sized second session and its histo
     await expect(history.getByText(`Approved by ${username}.`, { exact: true })).toBeVisible();
   } finally { await phone.close(); }
   await expect(page.getByText(/The approved MCP tool returned your workspace note/)).toBeVisible();
+});
+
+test("different accounts collaborate live and queue a turn behind a pending approval", async ({ page, browser, baseURL }) => {
+  if (!baseURL) throw new Error("Missing test base URL.");
+  await login(page);
+  const { id } = await makeConversation(page, baseURL, true);
+  await page.goto(`/?conversation=${id}`);
+  await page.getByRole("button", { name: "Share", exact: true }).click();
+  const sharing = page.getByRole("dialog", { name: "Conversation sharing" });
+  await sharing.getByRole("button", { name: "Enable sharing" }).click();
+  await sharing.getByLabel("Octopi username").fill("collaborator");
+  await sharing.getByRole("button", { name: "Add conversation member" }).click();
+  await expect(sharing.getByRole("button", { name: "Remove collaborator" })).toBeVisible();
+  await sharing.getByRole("button", { name: "Close dialog" }).click();
+  const context = await browser.newContext();
+  try {
+    const member = await context.newPage();
+    await login(member, `${baseURL}/?conversation=${id}`, "collaborator");
+    await expect(member.getByText("Multiplayer live", { exact: true })).toBeVisible();
+    await page.getByRole("textbox", { name: "Message your agent" }).fill("The owner's prompt");
+    await page.getByRole("button", { name: "Send message" }).click();
+    await expect(member.getByRole("log").getByText("The owner's prompt", { exact: true })).toBeVisible();
+    const memberApproval = member.getByRole("region", { name: "Tool approval" });
+    await expect(memberApproval).toBeVisible();
+    await expect(memberApproval.getByRole("button", { name: "Deny", exact: true })).toHaveCount(0);
+    await member.getByRole("textbox", { name: "Message your agent" }).fill("The collaborator's prompt");
+    await member.getByRole("button", { name: "Send message" }).click();
+    await expect(page.getByText("1 queued turn", { exact: true })).toBeVisible();
+    await expect(page.getByRole("log").getByText("collaborator", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Share", exact: true }).click();
+    await sharing.getByLabel("Approve tools and cancel runs").selectOption("true");
+    await sharing.getByRole("button", { name: "Save permissions" }).click();
+    const deny = memberApproval.getByRole("button", { name: "Deny", exact: true });
+    await expect(deny).toBeVisible();
+    await sharing.getByRole("button", { name: "Close dialog" }).click();
+    await deny.click();
+    await expect(page.getByText("The tool request was denied. No tool was executed.", { exact: true })).toBeVisible();
+    await expect(page.getByText("1 queued turn", { exact: true })).toHaveCount(0);
+    await page.getByRole("region", { name: "Tool approval" }).getByRole("button", { name: "Deny", exact: true }).click();
+    await expect(member.getByText("The tool request was denied. No tool was executed.", { exact: true })).toHaveCount(2);
+  } finally { await context.close(); }
 });
 
 test("denied tools do not execute and slow runs can be cancelled", async ({ page, baseURL }) => {

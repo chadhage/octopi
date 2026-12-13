@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import test from "node:test";
 import { loadConfig, restrictedFetch, validateEndpoint } from "../src/server/config.ts";
@@ -14,6 +14,25 @@ test("production refuses insecure public origins and operator allowlists do not 
   assert.equal(settings.publicOrigin, "https://example.test");
   assert.throws(() => validateEndpoint("https://model.example/v1?api_key=secret", ["https://model.example"]), /without credentials/);
   assert.throws(() => validateEndpoint("https://model.example.evil.test/v1", ["https://model.example"]), /not allowed/);
+});
+
+test("operator collaboration defaults cannot override scope limits, and Entra requires a valid secure configuration", () => {
+  const env = { OCTOPI_ENCRYPTION_KEY: randomBytes(32).toString("base64") };
+  const policy = { scopes: ["shared"], defaultScope: "shared", memberModeration: false };
+  const standalone = loadConfig({ ...env, OCTOPI_COLLABORATION_POLICY: JSON.stringify(policy) });
+  assert.deepEqual(standalone.collaboration?.scopes, ["shared"]);
+  assert.equal(standalone.collaboration?.defaultScope, "shared");
+  assert.equal(standalone.collaboration?.memberModeration, false);
+  assert.throws(() => loadConfig({ ...env, OCTOPI_COLLABORATION_POLICY: JSON.stringify({ ...policy, scopes: [] }) }),
+    /Shared conversations must be allowed/);
+
+  const tenantId = randomUUID(), clientId = randomUUID();
+  const integrated = { ...env, OCTOPI_AUTH_MODE: "entra", OCTOPI_ENTRA_TENANT_ID: tenantId,
+    OCTOPI_ENTRA_CLIENT_ID: clientId, OCTOPI_ENTRA_CLIENT_SECRET: "fixture-secret" };
+  assert.equal(loadConfig(integrated).entra?.tenantId, tenantId);
+  assert.equal(loadConfig({ ...integrated, OCTOPI_PUBLIC_ORIGIN: "https://octopi.example" }).entra?.clientId, clientId);
+  assert.throws(() => loadConfig({ ...integrated, OCTOPI_PUBLIC_ORIGIN: "http://octopi.example" }), /requires HTTPS/);
+  assert.throws(() => loadConfig({ ...integrated, OCTOPI_ENTRA_TENANT_ID: "common" }), /OCTOPI|tenantId/);
 });
 
 test("restricted provider fetch refuses redirects rather than forwarding credentials to a second endpoint", async (t) => {

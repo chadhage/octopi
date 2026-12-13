@@ -7,13 +7,15 @@ import {
   agentSchema, connectionCheckSchema, mcpSchema, preferencesSchema, providerSchema, runEventSchema, runSummarySchema,
 } from "../shared/contracts.ts";
 import type {
-  AgentInput, AgentView, ChatMessageView, ConversationView, McpInput, McpView,
+  AgentInput, AgentView, ChatMessageView, ConversationDestination, ConversationView, McpInput, McpView,
   ConnectionCheck, Preferences, ProviderInput, ProviderView, RunEvent, RunStatus, RunView, StoredRunEvent, UserView,
 } from "../shared/contracts.ts";
 import type { Message } from "../core/types.ts";
 import { sessionHash, Vault } from "./crypto.ts";
 import { HttpError } from "./errors.ts";
 import { migrate, schemaVersion } from "./migrations.ts";
+import { Collaboration, entraRoles } from "./collaboration.ts";
+import type { ServerConfig } from "./config.ts";
 
 const resourceRow = z.object({
   id: z.string(), payload: z.string(), secret: z.string().nullable(),
@@ -27,9 +29,12 @@ const conversationRow = z.object({
 });
 const runRow = z.object({
   id: z.string(), userId: z.string(), conversationId: z.string(), assistantMessageId: z.string(),
-  input: z.string(), status: z.enum(["running", "awaiting-approval", "completed", "failed", "cancelled"]),
+  input: z.string(), status: z.enum(["queued", "running", "awaiting-approval", "completed", "failed", "cancelled"]),
 });
 export type RunRecord = z.infer<typeof runRow>;
+const runSelect = `SELECT r.id,c.user_id AS userId,r.conversation_id AS conversationId,
+  r.assistant_message_id AS assistantMessageId,r.input,r.status FROM runs r
+  JOIN conversations c ON c.id=r.conversation_id`;
 
 const messageSchema = z.discriminatedUnion("role", [
   z.object({ role: z.literal("user"), content: z.string() }),
@@ -45,8 +50,10 @@ const messageSchema = z.discriminatedUnion("role", [
 export class Store {
   readonly db: DatabaseSync;
   readonly vault: Vault;
+  readonly collaboration: Collaboration;
 
-  constructor(filename: string, key: Buffer) {
+  constructor(filename: string, key: Buffer, config?: Pick<ServerConfig, "entra" | "collaboration">) {
+    this.collaboration = new Collaboration(this, config?.entra?.tenantId, config?.collaboration);
     if (filename !== ":memory:") mkdirSync(dirname(filename), { recursive: true, mode: 0o700 });
     this.vault = new Vault(key);
     this.db = new DatabaseSync(filename);
@@ -175,10 +182,11 @@ export class Store {
     return userRow.parse(this.db.prepare("SELECT id, username, password_hash AS passwordHash FROM users WHERE id=?").get(id));
   }
 
-  createSession(userId: string, label: string) {
+  createSession(userId: string, label: string, notAfter = Infinity) {
     const token = randomBytes(32).toString("base64url");
     const now = Date.now();
-    const expiresAt = now + 7 * 24 * 60 * 60 * 1_000;
+    const expiresAt = Math.min(notAfter, now + 7 * 24 * 60 * 60 * 1_000);
+    if (expiresAt <= now) throw new HttpError(401, "The identity session has expired.");
     this.transaction(() => {
       this.db.prepare("DELETE FROM sessions WHERE expires_at<=?").run(now);
       this.db.prepare(`DELETE FROM sessions WHERE user_id=? AND id NOT IN
@@ -189,10 +197,12 @@ export class Store {
     return { token, expiresAt };
   }
 
-  getSession(token: string) {
+  getSession(token: string, tenantId?: string) {
     const row = this.db.prepare(`SELECT users.id, users.username, sessions.id AS sessionId
-      FROM sessions JOIN users ON users.id=sessions.user_id WHERE token_hash=? AND expires_at>?`)
-      .get(sessionHash(token), Date.now());
+      FROM sessions JOIN users ON users.id=sessions.user_id LEFT JOIN entra_identities e ON e.user_id=users.id
+      WHERE token_hash=? AND expires_at>? AND e.tenant_id IS ? AND (? IS NULL OR
+        EXISTS(SELECT 1 FROM json_each(e.roles) WHERE value=?))`)
+      .get(sessionHash(token), Date.now(), tenantId ?? null, tenantId ?? null, entraRoles.user);
     return row ? z.object({ id: z.string(), username: z.string(), sessionId: z.string() }).parse(row) : undefined;
   }
 
@@ -309,7 +319,8 @@ export class Store {
       WHERE user_id=? AND kind='agent' AND json_extract(payload,'$.providerId')=? LIMIT 1`).get(userId, id);
     const conversation = this.db.prepare("SELECT id FROM conversations WHERE user_id=? AND provider_id=? LIMIT 1")
       .get(userId, id);
-    if (dependent || conversation) throw new HttpError(409, "This provider is used by an agent or conversation.");
+    const published = this.db.prepare("SELECT id FROM workspace_agents WHERE provider_id=? LIMIT 1").get(id);
+    if (dependent || conversation || published) throw new HttpError(409, "This provider is used by an agent or conversation.");
     this.db.prepare("DELETE FROM resources WHERE user_id=? AND id=?").run(userId, id);
   }
 
@@ -377,20 +388,42 @@ export class Store {
     this.db.prepare("DELETE FROM resources WHERE user_id=? AND id=?").run(userId, id);
   }
 
-  createConversation(userId: string, agentId: string) {
-    const agent = this.getAgent(userId, agentId);
+  createConversation(userId: string, agentId: string, destination: ConversationDestination = { scope: "private" }, memberModeration?: boolean) {
+    if (destination.scope !== "private") this.collaboration.requireScope(userId, destination.scope);
+    const team = destination.scope === "workspace" ? this.collaboration.teamAgent(userId, destination.workspaceId, agentId) : undefined;
+    if (memberModeration !== undefined && (destination.scope === "private" || (team && team.ownerId !== userId))) {
+      throw new HttpError(403, "Only the shared conversation owner can set its moderation policy.");
+    }
+    this.collaboration.validateRules({ memberModeration });
+    const agent = team?.agent ?? this.getAgent(userId, agentId);
     const id = randomUUID();
-    this.db.prepare("INSERT INTO conversations VALUES (?,?,?,?,?,?,?)")
-      .run(id, userId, agentId, agent.providerId, JSON.stringify(agent), "New conversation", Date.now());
+    this.db.prepare(`INSERT INTO conversations(id,user_id,agent_id,provider_id,agent_json,title,updated_at,workspace_id,shared,member_moderation)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`)
+      .run(id, team?.ownerId ?? userId, agentId, agent.providerId, JSON.stringify(agent), "New conversation", Date.now(),
+        destination.scope === "workspace" ? destination.workspaceId : null, Number(destination.scope === "shared"),
+        memberModeration === undefined ? null : Number(memberModeration));
     return id;
   }
 
   listConversations(userId: string): ConversationView[] {
-    return this.db.prepare(`SELECT c.id,c.agent_id AS agentId,json_extract(c.agent_json,'$.name') AS agentName,
+    return this.conversationViews(userId);
+  }
+
+  private conversationViews(userId: string, id?: string): ConversationView[] {
+    const rows = this.db.prepare(`SELECT c.id,c.agent_id AS agentId,json_extract(c.agent_json,'$.name') AS agentName,
       c.title,c.updated_at AS updatedAt,
       (SELECT r.id FROM runs r WHERE r.conversation_id=c.id AND r.status IN ('running','awaiting-approval')) AS activeRunId
-      FROM conversations c WHERE c.user_id=? ORDER BY c.updated_at DESC,c.rowid DESC`)
-      .all(userId).map((row) => conversationRow.parse(row));
+      FROM conversations c WHERE (? IS NULL OR c.id=?) AND (c.user_id=? OR
+        EXISTS(SELECT 1 FROM conversation_members m WHERE m.conversation_id=c.id AND m.user_id=?) OR
+        EXISTS(SELECT 1 FROM workspace_members m WHERE m.workspace_id=c.workspace_id AND m.user_id=?))
+      ORDER BY c.updated_at DESC,c.rowid DESC`).all(id ?? null, id ?? null, userId, userId, userId);
+    return rows.flatMap((row) => {
+      const view = conversationRow.parse(row);
+      const access = this.collaboration.conversation(userId, view.id);
+      if (!access) return [];
+      const { scope, workspaceId, owner, canModerate, memberModeration, queued } = access;
+      return [{ ...view, collaboration: { scope, workspaceId, owner, canModerate, memberModeration, queued } }];
+    });
   }
 
   conversation(userId: string, id: string) {
@@ -402,26 +435,29 @@ export class Store {
   }
 
   conversationDetail(userId: string, id: string) {
-    const agent = this.conversation(userId, id);
-    const conversation = this.listConversations(userId).find((item) => item.id === id);
+    const access = this.collaboration.requireConversation(userId, id);
+    const agent = this.conversation(access.ownerId, id);
+    const [conversation] = this.conversationViews(userId, id);
     if (!conversation) throw new HttpError(404, "Conversation not found.");
     const messages: ChatMessageView[] = z.array(z.object({
       id: z.string(), role: z.enum(["user", "assistant"]), content: z.string(),
-      status: z.enum(["pending", "complete", "failed", "cancelled"]),
-      error: z.string().nullable(),
+      status: z.enum(["queued", "pending", "complete", "failed", "cancelled"]),
+      error: z.string().nullable(), author: z.string().nullable(),
     })).parse(this.db.prepare(`SELECT m.id,m.role,m.content,m.status,
+      CASE WHEN m.role='user' AND ?=1 THEN COALESCE(u.username, (SELECT username FROM users WHERE id=?)) END AS author,
       (SELECT json_extract(e.body,'$.message') FROM runs r JOIN run_events e ON e.run_id=r.id
        WHERE r.assistant_message_id=m.id AND json_extract(e.body,'$.type')='error'
        ORDER BY e.seq DESC LIMIT 1) AS error
-      FROM messages m WHERE m.conversation_id=? ORDER BY m.rowid`).all(id));
+      FROM messages m LEFT JOIN users u ON u.id=m.author_id WHERE m.conversation_id=? ORDER BY m.rowid`)
+      .all(Number(access.scope !== "private"), access.ownerId, id));
     const activeRun: RunView | null = conversation.activeRunId ? this.getRun(userId, conversation.activeRunId) : null;
     return { conversation, agent, messages, activeRun };
   }
 
   deleteConversation(userId: string, id: string) {
     this.conversation(userId, id);
-    if (this.db.prepare("SELECT id FROM runs WHERE conversation_id=? AND status IN ('running','awaiting-approval')").get(id)) {
-      throw new HttpError(409, "Cancel the active run before deleting this conversation.");
+    if (this.db.prepare("SELECT id FROM runs WHERE conversation_id=? AND status IN ('queued','running','awaiting-approval')").get(id)) {
+      throw new HttpError(409, "Wait for pending turns to finish before deleting this conversation.");
     }
     this.db.prepare("DELETE FROM conversations WHERE user_id=? AND id=?").run(userId, id);
   }
@@ -432,33 +468,69 @@ export class Store {
       if (this.db.prepare("SELECT id FROM runs WHERE conversation_id=? AND status IN ('running','awaiting-approval')").get(conversationId)) {
         throw new HttpError(409, "This conversation already has an active run.");
       }
-      const run: RunRecord = {
-        id: randomUUID(), userId, conversationId, assistantMessageId: randomUUID(), input, status: "running",
-      };
-      this.db.prepare("INSERT INTO messages VALUES (?,?,?,?,?)")
-        .run(randomUUID(), conversationId, "user", input, "complete");
-      this.db.prepare("INSERT INTO messages VALUES (?,?,?,?,?)")
-        .run(run.assistantMessageId, conversationId, "assistant", "", "pending");
-      this.db.prepare(`INSERT INTO runs(id,conversation_id,assistant_message_id,input,status,context_json,started_at)
-        VALUES (?,?,?,?,?,NULL,?)`)
-        .run(run.id, conversationId, run.assistantMessageId, input, "running", Date.now());
-      this.db.prepare(`UPDATE conversations SET updated_at=?,title=CASE WHEN title='New conversation'
-        THEN ? ELSE title END WHERE id=?`).run(Date.now(), input.replace(/\s+/g, " ").slice(0, 70), conversationId);
+      return this.insertTurn(userId, userId, conversationId, input, false);
+    });
+  }
+
+  enqueueRun(userId: string, conversationId: string, input: string) {
+    return this.transaction(() => {
+      const access = this.collaboration.requireConversation(userId, conversationId);
+      if (access.scope === "private") throw new HttpError(409, "This conversation does not accept queued turns.");
+      this.collaboration.requireScope(userId, access.scope);
+      this.collaboration.requireScope(access.ownerId, access.scope);
+      if (access.queued >= 20) throw new HttpError(429, "This conversation already has 20 queued turns.");
+      return this.insertTurn(access.ownerId, userId, conversationId, input, true);
+    });
+  }
+
+  private insertTurn(ownerId: string, submittedBy: string, conversationId: string, input: string, queued: boolean): RunRecord {
+    const now = Date.now();
+    const run: RunRecord = {
+      id: randomUUID(), userId: ownerId, conversationId, assistantMessageId: randomUUID(), input,
+      status: queued ? "queued" : "running",
+    };
+    const insert = this.db.prepare("INSERT INTO messages(id,conversation_id,role,content,status,author_id) VALUES (?,?,?,?,?,?)");
+    insert.run(randomUUID(), conversationId, "user", input, "complete", submittedBy);
+    insert.run(run.assistantMessageId, conversationId, "assistant", "", queued ? "queued" : "pending", null);
+    this.db.prepare(`INSERT INTO runs(id,conversation_id,assistant_message_id,input,status,started_at,submitted_by)
+      VALUES (?,?,?,?,?,?,?)`).run(run.id, conversationId, run.assistantMessageId, input, run.status, queued ? null : now, submittedBy);
+    this.db.prepare(`UPDATE conversations SET updated_at=?,revision=revision+1,title=CASE WHEN title='New conversation'
+      THEN ? ELSE title END WHERE id=?`).run(now, input.replace(/\s+/g, " ").slice(0, 70), conversationId);
+    if (!queued) this.appendEvent(run.id, { type: "started", assistantMessageId: run.assistantMessageId });
+    return run;
+  }
+
+  readyQueuedRuns() {
+    return this.db.prepare(`SELECT r.id,r.submitted_by AS submittedBy,c.user_id AS ownerId,r.conversation_id AS conversationId
+      FROM runs r JOIN conversations c ON c.id=r.conversation_id WHERE r.status='queued' AND NOT EXISTS(
+        SELECT 1 FROM runs earlier WHERE earlier.conversation_id=r.conversation_id AND
+          (earlier.status IN ('running','awaiting-approval') OR (earlier.status='queued' AND earlier.rowid<r.rowid)))
+      ORDER BY r.rowid`).all().map((row) => z.object({
+        id: z.string(), submittedBy: z.string().nullable(), ownerId: z.string(), conversationId: z.string(),
+      }).parse(row));
+  }
+
+  promoteRun(ownerId: string, id: string) {
+    return this.transaction(() => {
+      const run = this.getRun(ownerId, id);
+      const now = Date.now();
+      this.db.prepare("UPDATE runs SET status='running',started_at=? WHERE id=?").run(now, id);
+      this.db.prepare("UPDATE messages SET status='pending' WHERE id=?").run(run.assistantMessageId);
+      this.db.prepare("UPDATE conversations SET revision=revision+1,updated_at=? WHERE id=?").run(now, run.conversationId);
       this.appendEvent(run.id, { type: "started", assistantMessageId: run.assistantMessageId });
-      return run;
+      return { ...run, status: "running" as const };
     });
   }
 
   getRun(userId: string, id: string): RunRecord {
-    const row = this.db.prepare(`SELECT r.id,c.user_id AS userId,r.conversation_id AS conversationId,
-      r.assistant_message_id AS assistantMessageId,r.input,r.status FROM runs r
-      JOIN conversations c ON c.id=r.conversation_id WHERE c.user_id=? AND r.id=?`).get(userId, id);
-    if (!row) throw new HttpError(404, "Run not found.");
-    return runRow.parse(row);
+    const row = this.db.prepare(`${runSelect} WHERE r.id=?`).get(id);
+    const run = row && runRow.parse(row);
+    if (!run || !this.collaboration.conversation(userId, run.conversationId)) throw new HttpError(404, "Run not found.");
+    return run;
   }
 
   listRuns(userId: string, conversationId: string) {
-    this.conversation(userId, conversationId);
+    this.collaboration.requireConversation(userId, conversationId);
     return this.db.prepare("SELECT id FROM runs WHERE conversation_id=? ORDER BY rowid DESC LIMIT 50")
       .all(conversationId).map((row) => this.runSummary(userId, z.object({ id: z.string() }).parse(row).id));
   }
@@ -554,15 +626,13 @@ export class Store {
         .run(status, messages ? JSON.stringify(messages) : null, Date.now(), run.id);
       this.db.prepare("UPDATE messages SET status=?,content=COALESCE(?,content) WHERE id=?")
         .run(status === "completed" ? "complete" : status, text ?? null, run.assistantMessageId);
-      this.db.prepare("UPDATE conversations SET updated_at=? WHERE id=?").run(Date.now(), run.conversationId);
+      this.db.prepare("UPDATE conversations SET updated_at=?,revision=revision+1 WHERE id=?").run(Date.now(), run.conversationId);
       this.appendEvent(run.id, event);
     });
   }
 
   recoverInterruptedRuns() {
-    const rows = this.db.prepare(`SELECT r.id,c.user_id AS userId,r.conversation_id AS conversationId,
-      r.assistant_message_id AS assistantMessageId,r.input,r.status FROM runs r
-      JOIN conversations c ON c.id=r.conversation_id WHERE r.status IN ('running','awaiting-approval')`).all();
+    const rows = this.db.prepare(`${runSelect} WHERE r.status IN ('running','awaiting-approval')`).all();
     for (const row of rows) {
       const run = runRow.parse(row);
       this.finishRun(run, "failed", {

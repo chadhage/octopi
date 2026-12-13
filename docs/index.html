@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Meet Octopi: a provider-neutral agent harness with a persistent server and a cross-device web workspace. Discover why it exists, who it is for, and how to get started.">
+  <meta name="description" content="Meet Octopi: a provider-neutral agent harness with a persistent server, live shared conversations, and team workspaces.">
   <meta name="color-scheme" content="light dark">
   <meta property="og:type" content="website">
   <meta property="og:title" content="Octopi &mdash; Give your agents a real home">
@@ -428,7 +428,7 @@
         <div class="hero-copy">
           <span class="eyebrow">The agentic experience starter kit</span>
           <h1 id="hero-title">Good agents need<br><span>a real home.</span></h1>
-          <p>Octopi connects a reusable agent runtime, a persistent server, and a cross-device web workspace. Bring your models and tools. Keep control of the experience.</p>
+          <p>Octopi connects a reusable agent runtime, a persistent server, and a cross-device web workspace. Bring your models and tools. Work privately or collaborate live with your team.</p>
           <div class="hero-actions">
             <a class="button primary" href="#how">Start building <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
             <a class="button" href="https://github.com/chadhage/octopi">Explore the code <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
@@ -495,13 +495,13 @@
           </article>
           <article class="card">
             <span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span>
-            <h3>The server</h3><p>Local user accounts, device sessions, SQLite persistence, encrypted provider credentials, and replayable streaming events. Selected MCP tools require an approval for every remote call.</p>
+            <h3>The server</h3><p>Local accounts or single-tenant Microsoft Entra ID sign-in, SQLite persistence, encrypted provider credentials, and replayable streaming events. Every tool call in a shared conversation requires approval.</p>
             <a class="text-link" href="https://github.com/chadhage/octopi/blob/master/README.md#http-api">See the HTTP API <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
           </article>
           <article class="card">
             <span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-screen"/></svg></span>
-            <h3>The workspace</h3><p>A responsive web app for configuring models, agents, MCP tools, and preferences. Chat, approve a tool call, manage devices, and export an agent without writing another interface.</p>
-            <a class="text-link" href="#how">Make it your own <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+            <h3>The workspace</h3><p>Keep a conversation private, share it with selected people, or publish agents to a team workspace. Participants see replies live and can send messages while the agent is working. The agent handles those turns in order.</p>
+            <a class="text-link" href="https://github.com/chadhage/octopi/blob/master/README.md#multiplayer">Set up multiplayer <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
           </article>
         </div>
         <div class="provider-band">
@@ -519,7 +519,7 @@
         <div class="persona-grid">
           <article class="card persona"><span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></span><div><span class="eyebrow">The architect</span><h3>Make the experience part of the architecture.</h3><p>Choose the agent's purpose, model, instructions, and tool boundaries. Start with a coherent runtime-to-user path rather than stitching together disconnected demos.</p></div></article>
           <article class="card persona"><span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></span><div><span class="eyebrow">The engineer</span><h3>Extend the interesting parts.</h3><p>Implement a backend, register trusted tools, or use the authenticated API from another client. Reuse the surrounding server and workspace instead of rebuilding them.</p></div></article>
-          <article class="card persona"><span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></span><div><span class="eyebrow">The operator</span><h3>Keep the deployment in your hands.</h3><p>Run it on infrastructure you control. Provision accounts, manage device sessions, maintain backups, and decide which provider and MCP origins the server may contact.</p></div></article>
+          <article class="card persona"><span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></span><div><span class="eyebrow">The operator</span><h3>Keep the deployment in your hands.</h3><p>Run it on infrastructure you control. Provision local accounts or assign Microsoft Entra app roles, set collaboration limits, maintain backups, and decide which provider and MCP origins the server may contact.</p></div></article>
           <article class="card persona"><span class="card-icon"><svg class="icon" aria-hidden="true"><use href="#i-person"/></svg></span><div><span class="eyebrow">The person using it</span><h3>Pick up where you left off.</h3><p>Use a desktop, tablet, or phone that can reach your server. Keep your conversations, preferences, and pending approvals tied to your account, not to one screen.</p></div></article>
         </div>
         <p class="honesty-note">The web workspace and API are included. Native Teams, Slack, email, SMS, and WhatsApp connectors are extension work, not built-in features.</p>
@@ -552,7 +552,7 @@
           </ul></article>
           <article class="fit-card"><h3>Choose differently, or extend it, when&hellip;</h3><ul class="fit-list">
             <li><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg><span><strong>A small script is enough.</strong> A direct model SDK may be simpler for a one-off request.</span></li>
-            <li><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg><span><strong>You need turnkey enterprise features.</strong> Organizational sign-in, account recovery, distributed workers, and billing policies need additional work.</span></li>
+            <li><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg><span><strong>You need broader enterprise features.</strong> Identity providers other than single-tenant Microsoft Entra ID, account recovery, distributed workers, and billing policies need additional work.</span></li>
             <li><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg><span><strong>You need a native messaging channel today.</strong> Teams, Slack, SMS, and similar connectors are not included.</span></li>
             <li><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg><span><strong>You need fully offline agents.</strong> The PWA caches a public app shell, not conversations or offline model execution.</span></li>
           </ul></article>
@@ -560,6 +560,8 @@
         <div class="faq">
           <h3>A few things worth being clear about.</h3>
           <details><summary>Does Octopi include a model subscription or API credits?</summary><p>No. Bring your own provider account, credential, and supported model ID. The HTTP adapters require an API key. GitHub Copilot requires your own entitled GitHub token. Provider pricing, availability, and limits remain the provider's.</p></details>
+          <details><summary>What can collaborators see, and who pays for their turns?</summary><p>Members can see the full conversation and its tool activity. Turns use the owner's model and tool connections and may incur charges for the owner, but raw connection credentials aren't shared. Approval, cancellation, and team agent editing can be delegated within server policy.</p></details>
+          <details><summary>Can my team sign in with Microsoft Entra ID?</summary><p>Yes. Standalone accounts are the default. An operator can configure a single-tenant Entra web application and assign roles for sign-in and collaboration. <a href="https://github.com/chadhage/octopi/blob/master/README.md#microsoft-entra-id">Read the Entra setup guide.</a></p></details>
           <details><summary>Is all of my data encrypted?</summary><p>Provider keys and MCP headers are encrypted at rest using AES-256-GCM. Passwords use salted scrypt. Conversations, tool output, and native Copilot transcripts are not encrypted as a whole database. Protect the data directory, retain the original encryption key, and plan your backups.</p></details>
           <details><summary>Is this a distributed runtime or a sandbox?</summary><p>The current server uses one Node process per SQLite database, not multiple replicas. Server restarts mark interrupted runs as failed instead of replaying tool calls. Tool approval is not a code sandbox: trusted framework tools run with the Node process's privileges. Add external isolation and operational controls for broader deployments.</p></details>
           <details><summary>Can I export an agent to another harness?</summary><p>You can export credential-free agent JSON or a SKILL.md containing the agent's instructions. Importing JSON requires your own model connection and explicit tool mapping. Another harness must support the format and the necessary model and tools; exports do not automatically deploy code or carry credentials.</p></details>
@@ -576,7 +578,7 @@
             <li><div><h3>Give the workspace a home.</h3><p>Clone the repository and run the commands alongside. Setup creates a local account and generates the encryption key. Enter and confirm a password of at least 12 characters; typing is hidden. Wait for the account-created message before starting.</p><a class="text-link" href="https://github.com/chadhage/octopi/blob/master/README.md#quick-start">Read the setup notes <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div></li>
             <li><div><h3>Connect your intelligence.</h3><p>Open <code>http://localhost:3000</code> and sign in. In <strong>Connections</strong>, choose a provider, enter your own key, and supply its exact default model ID. Custom API and MCP origins must also be allowed by the server operator.</p></div></li>
             <li><div><h3>Define an agent with a purpose.</h3><p>In <strong>Agents</strong>, set instructions, select a connection and model, and choose enabled tools. For MCP, connect a remote Streamable HTTP server, discover its tools, and explicitly select the ones the agent may use.</p></div></li>
-            <li><div><h3>Use it, then make it yours.</h3><p>Start a conversation and review tool requests before approving them. For another device, host the server behind HTTPS and sign in there. Export instructions, add a backend, or build another API client as your solution grows.</p><a class="text-link" href="https://github.com/chadhage/octopi/blob/master/README.md#self-hosting-and-cross-device-access">Plan your deployment <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div></li>
+            <li><div><h3>Use it, then make it yours.</h3><p>Start a conversation and review tool requests before approving them. Use <strong>Share</strong> to add people by Octopi username, or publish an agent in <strong>Team workspaces</strong>. To connect from another device, host the server behind HTTPS.</p><a class="text-link" href="https://github.com/chadhage/octopi/blob/master/README.md#self-hosting-and-cross-device-access">Plan your deployment <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></div></li>
           </ol>
           <div class="terminal-panel">
             <div class="terminal-heading"><span><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg>YOUR TERMINAL / QUICK START</span><button class="copy-button" type="button" data-copy-setup><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span data-copy-label>Copy commands</span></button></div>

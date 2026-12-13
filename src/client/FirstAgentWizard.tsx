@@ -44,7 +44,7 @@ export function FirstAgentWizard({ providers, tools, onUpdated, onComplete, onCl
     if (!createdAgentId) { setError("Create the agent before starting a conversation."); return; }
     setBusy(true); setError("");
     try {
-      const { id } = await write("/api/conversations", "POST", idResponse, { agentId: createdAgentId });
+      const { id } = await write("/api/conversations", "POST", idResponse, { agentId: createdAgentId, destination: { scope: "private" } });
       onComplete(id);
     } catch (failure) { setError(errorMessage(failure)); }
     finally { setBusy(false); }

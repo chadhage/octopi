@@ -53,9 +53,43 @@ export const loginSchema = z.object({
 export const newPasswordSchema = z.string()
   .min(12, "Password must contain at least 12 characters.")
   .max(1_024, "Password must contain at most 1024 characters.");
+export const conversationScopeSchema = z.enum(["private", "shared", "workspace"]);
+export const conversationDestinationSchema = z.discriminatedUnion("scope", [
+  z.object({ scope: z.literal("private") }),
+  z.object({ scope: z.literal("shared") }),
+  z.object({ scope: z.literal("workspace"), workspaceId: z.string().uuid() }),
+]);
+export type ConversationDestination = z.infer<typeof conversationDestinationSchema>;
+export const collaborationRulesSchema = z.object({
+  memberModeration: z.boolean().optional(), memberAgentEditing: z.boolean().optional(),
+});
+export const conversationRulesSchema = collaborationRulesSchema.pick({ memberModeration: true });
+export const workspaceRoleSchema = z.enum(["member", "editor"]);
+export const memberInputSchema = z.object({ username: loginSchema.shape.username, role: workspaceRoleSchema.default("member") });
+export const memberViewSchema = z.object({ id: z.string(), username: z.string(), role: workspaceRoleSchema });
+export const workspaceInputSchema = z.object({
+  name: z.string().trim().min(1).max(80), rules: collaborationRulesSchema.default({}),
+});
+export const workspaceViewSchema = workspaceInputSchema.extend({
+  id: z.string(), owner: z.boolean(), canEditAgents: z.boolean(),
+});
+export const sharedAgentEditSchema = agentSchema.pick({ name: true, description: true, instructions: true });
+export const sharedAgentViewSchema = sharedAgentEditSchema.extend({ id: z.string(), model: z.string() });
+export const workspaceDetailSchema = z.object({
+  workspace: workspaceViewSchema, agents: z.array(sharedAgentViewSchema), members: z.array(memberViewSchema),
+});
+export const collaborationViewSchema = z.object({
+  scope: conversationScopeSchema, workspaceId: z.string().nullable(), owner: z.boolean(),
+  canModerate: z.boolean(), memberModeration: z.boolean().optional(), queued: z.number().int().nonnegative(),
+});
+export const collaborationOptionsSchema = z.object({
+  shared: z.boolean(), workspaces: z.boolean(), memberModeration: z.boolean(), memberAgentEditing: z.boolean(),
+  defaultScope: z.enum(["private", "shared"]),
+});
 export const preferencesSchema = z.object({
   theme: z.enum(["dark", "light", "system"]).default("dark"),
   defaultAgentId: z.string().uuid().nullable().default(null),
+  conversationDestination: conversationDestinationSchema.optional(),
 });
 export type Preferences = z.infer<typeof preferencesSchema>;
 
@@ -67,15 +101,17 @@ export interface ConversationView {
   title: string;
   updatedAt: number;
   activeRunId: string | null;
+  collaboration?: z.infer<typeof collaborationViewSchema> | undefined;
 }
 export interface ChatMessageView {
   id: string;
   role: "user" | "assistant";
   content: string;
-  status: "pending" | "complete" | "failed" | "cancelled";
+  status: "queued" | "pending" | "complete" | "failed" | "cancelled";
   error: string | null;
+  author?: string | null | undefined;
 }
-export type RunStatus = "running" | "awaiting-approval" | "completed" | "failed" | "cancelled";
+export type RunStatus = "queued" | "running" | "awaiting-approval" | "completed" | "failed" | "cancelled";
 export type RunEvent = HarnessEvent
   | { type: "started"; assistantMessageId: string }
   | { type: "approval-required"; approvalId: string; call: ToolCall; displayName: string; expiresAt: number }
@@ -107,15 +143,16 @@ export const mcpViewSchema = mcpSchema.omit({ headers: true }).extend({
 export const toolViewSchema = z.object({ name: z.string(), displayName: z.string(), description: z.string() });
 export const conversationViewSchema = z.object({
   id: z.string(), agentId: z.string(), agentName: z.string(), title: z.string(),
-  updatedAt: z.number(), activeRunId: z.string().nullable(),
+  updatedAt: z.number(), activeRunId: z.string().nullable(), collaboration: collaborationViewSchema.optional(),
 });
 export const chatMessageViewSchema = z.object({
   id: z.string(), role: z.enum(["user", "assistant"]), content: z.string(),
-  status: z.enum(["pending", "complete", "failed", "cancelled"]), error: z.string().nullable(),
+  status: z.enum(["queued", "pending", "complete", "failed", "cancelled"]), error: z.string().nullable(),
+  author: z.string().nullable().optional(),
 });
 export const runViewSchema = z.object({
   id: z.string(), conversationId: z.string(), assistantMessageId: z.string(),
-  status: z.enum(["running", "awaiting-approval", "completed", "failed", "cancelled"]),
+  status: z.enum(["queued", "running", "awaiting-approval", "completed", "failed", "cancelled"]),
 });
 export const conversationDetailSchema = z.object({
   conversation: conversationViewSchema, agent: agentSchema,

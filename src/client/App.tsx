@@ -4,14 +4,14 @@ import { z } from "zod";
 import {
   ArrowRight, Bot, Cable, ChevronRight, CircleAlert, Download, FileJson,
   Globe, KeyRound, LoaderCircle, Menu, MessageSquare, MonitorSmartphone,
-  Pencil, Plus, Search, Settings2, ShieldCheck, Sparkles, Trash2, Upload, X,
+  Pencil, Plus, Search, Settings2, ShieldCheck, Sparkles, Trash2, Upload, Users, X,
 } from "lucide-react";
 import {
-  agentPackageSchema, agentViewSchema, conversationViewSchema, mcpViewSchema,
-  preferencesSchema, providerViewSchema, toolViewSchema, userViewSchema,
+  agentPackageSchema, agentViewSchema, collaborationOptionsSchema, conversationViewSchema, mcpViewSchema,
+  preferencesSchema, providerViewSchema, toolViewSchema, userViewSchema, workspaceDetailSchema, workspaceViewSchema,
 } from "../shared/contracts.ts";
 import type {
-  AgentInput, AgentView, ConversationView, McpView, Preferences, ProviderView, ToolView, UserView,
+  AgentInput, AgentView, ConversationDestination, ConversationView, McpView, Preferences, ProviderView, ToolView, UserView,
 } from "../shared/contracts.ts";
 import { api, ApiError, errorMessage, idResponse, noContent, write } from "./api.ts";
 import { BrandMark, EmptyState, Field, Modal } from "./components.tsx";
@@ -20,10 +20,13 @@ import { ChatPanel } from "./Chat.tsx";
 import { AccountPanel } from "./Account.tsx";
 import { ConnectionProbe } from "./ConnectionProbe.tsx";
 import { FirstAgentWizard } from "./FirstAgentWizard.tsx";
+import { destinationFromKey, destinationKey, DestinationSelect, WorkspacesPanel } from "./Collaboration.tsx";
+import type { CollaborationOptions, Workspace } from "./Collaboration.tsx";
 
-type Section = "chat" | "agents" | "connections" | "account";
+type Section = "chat" | "teams" | "agents" | "connections" | "account";
 const sections = [
   { id: "chat" as const, label: "Conversations", icon: MessageSquare },
+  { id: "teams" as const, label: "Team workspaces", icon: Users },
   { id: "agents" as const, label: "Agents", icon: Bot },
   { id: "connections" as const, label: "Connections", icon: Cable },
   { id: "account" as const, label: "Account & preferences", icon: Settings2 },
@@ -34,7 +37,7 @@ function conversationFromUrl(): string | null {
   return parsed.success ? parsed.data : null;
 }
 
-function Login({ onLogin }: { onLogin: (user: UserView) => void }) {
+function Login({ onLogin, mode }: { onLogin: (user: UserView) => void; mode: "standalone" | "entra" }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -55,24 +58,31 @@ function Login({ onLogin }: { onLogin: (user: UserView) => void }) {
     </div><span className="login-footer">OCTOPI / AGENT HARNESS FRAMEWORK</span>
   </section><section className="login-form-area"><div className="login-card"><span className="eyebrow"><span className="status-dot" />YOUR PRIVATE WORKSPACE</span>
     <h2>Welcome to Octopi</h2><p>Sign in to pick up where you left off.</p>
-    <form className="form-stack" onSubmit={(event) => { void submit(event); }}>
+    {mode === "entra" ? <a className="button primary login-button"
+      href={`/api/auth/entra/start${conversationFromUrl() ? `?conversation=${conversationFromUrl()}` : ""}`}>
+      Sign in with Microsoft Entra <ArrowRight size={17} /></a> : <><form className="form-stack" onSubmit={(event) => { void submit(event); }}>
       <Field label="Username"><input autoFocus autoComplete="username" required maxLength={80} value={username} onChange={(event) => setUsername(event.target.value)} /></Field>
       <Field label="Password"><input type="password" autoComplete="current-password" required maxLength={1_024} value={password} onChange={(event) => setPassword(event.target.value)} /></Field>
       {error && <p className="form-error" role="alert">{error}</p>}
       <button className="button primary login-button" disabled={busy}>{busy ? <LoaderCircle size={18} className="spin" /> : <>Sign in <ArrowRight size={17} /></>}</button>
     </form>
-    <div className="setup-hint"><KeyRound size={16} /><p>First time here? The server operator creates an account with <code>npm run setup</code>.</p></div>
+    <div className="setup-hint"><KeyRound size={16} /><p>First time here? The server operator creates an account with <code>npm run setup</code>.</p></div></>}
   </div></section></div>;
 }
 
 export function App() {
   const [user, setUser] = useState<UserView | null>(null);
   const [checking, setChecking] = useState(true);
+  const [authMode, setAuthMode] = useState<"standalone" | "entra">("standalone");
   const [section, setSection] = useState<Section>("chat");
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [agents, setAgents] = useState<AgentView[]>([]);
   const [servers, setServers] = useState<McpView[]>([]);
   const [conversations, setConversations] = useState<ConversationView[]>([]);
+  const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
+  const [collaboration, setCollaboration] = useState<CollaborationOptions>();
+  const [destinationOverride, setDestinationOverride] = useState<string>();
+  const [teamAgents, setTeamAgents] = useState<{ workspaceId: string; agents: { id: string; name: string }[] }>();
   const [preferences, setPreferences] = useState<Preferences>({ theme: "dark", defaultAgentId: null });
   const [localTools, setLocalTools] = useState<ToolView[]>([]);
   const [remoteTools, setRemoteTools] = useState<Record<string, ToolView[]>>({});
@@ -102,19 +112,23 @@ export function App() {
       api("/api/providers", z.object({ providers: z.array(providerViewSchema) })),
       api("/api/agents", z.object({ agents: z.array(agentViewSchema) })),
       api("/api/mcp", z.object({ servers: z.array(mcpViewSchema) })),
-      api("/api/conversations", z.object({ conversations: z.array(conversationViewSchema) })),
+      api("/api/conversations", z.object({ conversations: z.array(conversationViewSchema),
+        workspaces: z.array(workspaceViewSchema).optional(), collaboration: collaborationOptionsSchema.optional() })),
       api("/api/tools", z.object({ tools: z.array(toolViewSchema) })),
       api("/api/preferences", preferencesSchema),
     ]);
     if (userId.current !== account) return;
     setProviders(p.providers); setAgents(a.agents); setServers(m.servers);
     setNewAgentId((current) => a.agents.some((item) => item.id === current) ? current : "");
-    setConversations(c.conversations); setLocalTools(t.tools); setPreferences(settings);
+    setConversations(c.conversations); setWorkspaces(c.workspaces ?? []); setCollaboration(c.collaboration);
+    setLocalTools(t.tools); setPreferences(settings);
   }, []);
   useEffect(() => {
-    api("/api/auth/me", z.object({ user: userViewSchema })).then((result) => setUser(result.user))
-      .catch((failure: unknown) => { if (!(failure instanceof ApiError && failure.status === 401)) setError(errorMessage(failure)); })
-      .finally(() => setChecking(false));
+    Promise.all([
+      api("/api/auth/mode", z.object({ mode: z.enum(["standalone", "entra"]) })).then(({ mode }) => setAuthMode(mode)),
+      api("/api/auth/me", z.object({ user: userViewSchema })).then((result) => setUser(result.user))
+        .catch((failure: unknown) => { if (!(failure instanceof ApiError && failure.status === 401)) throw failure; }),
+    ]).catch((failure: unknown) => setError(errorMessage(failure))).finally(() => setChecking(false));
     const unauthorized = () => { userId.current = null; setUser(null); };
     const connected = () => setOnline(navigator.onLine);
     window.addEventListener("octopi:unauthorized", unauthorized);
@@ -126,12 +140,25 @@ export function App() {
   }, []);
   useEffect(() => {
     setProviders([]); setAgents([]); setServers([]); setConversations([]); setRemoteTools({});
+    setWorkspaces([]); setCollaboration(undefined); setDestinationOverride(undefined); setTeamAgents(undefined);
     setEditor(null); setConfirmation(null); setWizard(false); setProbeProviderId(null); setError("");
     if (user) refresh().catch((failure: unknown) => setError(errorMessage(failure)));
   }, [user, refresh]);
   useEffect(() => {
     document.documentElement.dataset.theme = preferences.theme;
   }, [preferences.theme]);
+  const destinationValue = destinationOverride ?? (destinationKey(preferences.conversationDestination) || collaboration?.defaultScope || "private");
+  const target = destinationFromKey(destinationValue);
+  const targetWorkspaceId = target?.scope === "workspace" && collaboration?.workspaces &&
+    workspaces.some((workspace) => workspace.id === target.workspaceId) ? target.workspaceId : undefined;
+  useEffect(() => {
+    if (!targetWorkspaceId) return;
+    let current = true;
+    api(`/api/workspaces/${targetWorkspaceId}`, workspaceDetailSchema).then((result) => {
+      if (current) setTeamAgents({ workspaceId: targetWorkspaceId, agents: result.agents });
+    }).catch((failure: unknown) => { if (current) setError(errorMessage(failure)); });
+    return () => { current = false; };
+  }, [targetWorkspaceId, workspaces]);
 
   async function perform(action: () => Promise<void>, label = "saving"): Promise<boolean> {
     setWorking(label); setError("");
@@ -146,9 +173,9 @@ export function App() {
     if (id) url.searchParams.set("conversation", id); else url.searchParams.delete("conversation");
     window.history.replaceState(null, "", url);
   }
-  function createConversation(agentId: string) {
+  function createConversation(agentId: string, destination: ConversationDestination = { scope: target?.scope === "shared" ? "shared" : "private" }) {
     void perform(async () => {
-      const result = await write("/api/conversations", "POST", idResponse, { agentId });
+      const result = await write("/api/conversations", "POST", idResponse, { agentId, destination });
       await refresh(); selectConversation(result.id);
     }, "conversation");
   }
@@ -172,16 +199,21 @@ export function App() {
     setEditor("agent");
   }
   const allTools = [...new Map([...localTools, ...Object.values(remoteTools).flat()].map((tool) => [tool.name, tool])).values()];
-  const preferredAgent = newAgentId || preferences.defaultAgentId || agents[0]?.id || "";
+  const availableAgents = target?.scope === "workspace" ?
+    (targetWorkspaceId && teamAgents?.workspaceId === targetWorkspaceId ? teamAgents.agents : []) : agents;
+  const preferredAgent = [newAgentId, preferences.defaultAgentId].find((id) => availableAgents.some((agent) => agent.id === id)) ??
+    availableAgents[0]?.id ?? "";
+  const destinationAvailable = target?.scope === "private" || (target?.scope === "shared" ? collaboration?.shared : !!targetWorkspaceId);
+  const enabledSections = sections.filter((item) => item.id !== "teams" || collaboration?.workspaces || workspaces.length);
   const currentLabel = sections.find((item) => item.id === section)?.label;
   const filtered = conversations.filter((item) => `${item.title} ${item.agentName}`.toLowerCase().includes(search.toLowerCase()));
   const probeProvider = providers.find((provider) => provider.id === probeProviderId);
 
   if (checking) return <div className="boot-screen"><span className="brand-icon"><BrandMark /></span><LoaderCircle className="spin" size={20} /></div>;
-  if (!user) return <><Login onLogin={(account) => { setSelectedId(conversationFromUrl()); setUser(account); }} />{error && <div className="login-global-error" role="alert">{error}</div>}</>;
+  if (!user) return <><Login mode={authMode} onLogin={(account) => { setSelectedId(conversationFromUrl()); setUser(account); }} />{error && <div className="login-global-error" role="alert">{error}</div>}</>;
   return <div className="app-shell">
     <nav className="nav-rail" aria-label="Main navigation"><button className="rail-brand" aria-label="Octopi home" onClick={() => selectConversation(null)}><BrandMark /></button>
-      <div className="rail-links">{sections.map((item) => <button key={item.id} className={`rail-button ${section === item.id ? "active" : ""}`}
+      <div className="rail-links">{enabledSections.map((item) => <button key={item.id} className={`rail-button ${section === item.id ? "active" : ""}`}
         title={item.label} aria-label={item.label} aria-current={section === item.id ? "page" : undefined} onClick={() => navigate(item.id)}><item.icon size={21} /></button>)}</div>
       <button className="user-avatar" title={user.username} aria-label="Your account" onClick={() => navigate("account")}>{user.username.slice(0, 1).toUpperCase()}</button>
     </nav>
@@ -189,15 +221,24 @@ export function App() {
     <aside className={`workspace-sidebar ${drawer ? "open" : ""}`}>
       <div className="sidebar-brand">octopi<span>.</span><span className="version-badge">FRAMEWORK</span><button className="icon-button mobile-only" aria-label="Close menu" onClick={() => setDrawer(false)}><X size={18} /></button></div>
       <div className="workspace-label"><span className="workspace-avatar">{user.username.slice(0, 1).toUpperCase()}</span><div><strong>Personal workspace</strong><small>{user.username}</small></div><ChevronRight size={15} /></div>
-      <div className="new-conversation"><select aria-label="Agent for new conversation" value={preferredAgent} onChange={(event) => setNewAgentId(event.target.value)}>
-        {!agents.length && <option value="">Create an agent first</option>}{agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
-      </select><button className="button secondary" disabled={!preferredAgent || !!working} onClick={() => createConversation(preferredAgent)}><Plus size={16} />New conversation</button></div>
+      <div className="new-conversation">
+        {collaboration && (collaboration.shared || collaboration.workspaces || destinationValue !== "private") &&
+          <DestinationSelect label="New conversation destination" value={destinationValue} options={collaboration} workspaces={workspaces}
+            onChange={(value) => { setDestinationOverride(value); setNewAgentId(""); }} />}
+        <select aria-label="Agent for new conversation" value={preferredAgent} onChange={(event) => setNewAgentId(event.target.value)}>
+          {!availableAgents.length && <option value="">{target?.scope === "workspace" ? "No shared agents available" : "Create an agent first"}</option>}
+          {availableAgents.map((agent) => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+        </select><button className="button secondary" disabled={!preferredAgent || !destinationAvailable || !!working}
+          onClick={() => createConversation(preferredAgent, target)}><Plus size={16} />New conversation</button></div>
       <div className="sidebar-section-heading"><span>CONVERSATIONS</span><span>{conversations.length}</span></div>
       {!!conversations.length && <label className="search-field"><Search size={14} /><input placeholder="Find a conversation" aria-label="Search conversations" value={search} onChange={(event) => setSearch(event.target.value)} /></label>}
       <div className="conversation-list">{filtered.map((conversation) => <div className={`conversation-row ${selectedId === conversation.id && section === "chat" ? "selected" : ""}`} key={conversation.id}>
-        <button className="conversation-select" onClick={() => selectConversation(conversation.id)}><MessageSquare size={15} /><span><strong>{conversation.title}</strong><small>{conversation.agentName}{conversation.activeRunId ? " / Running" : ""}</small></span></button>
-        <button className="icon-button conversation-delete" title="Delete conversation" aria-label={`Delete ${conversation.title}`} onClick={() => deleteResource(`/api/conversations/${conversation.id}`, "Delete conversation?",
-          "This removes the conversation and its run history from the server.", () => { if (selectedId === conversation.id) selectConversation(null); })}><Trash2 size={13} /></button>
+        <button className="conversation-select" onClick={() => selectConversation(conversation.id)}><MessageSquare size={15} /><span><strong>{conversation.title}</strong><small>
+          {conversation.agentName}{conversation.collaboration?.scope === "shared" ? " / Shared" :
+            conversation.collaboration?.scope === "workspace" ? ` / ${workspaces.find((w) => w.id === conversation.collaboration?.workspaceId)?.name ?? "Team"}` : ""}
+          {conversation.activeRunId ? " / Running" : ""}</small></span></button>
+        {conversation.collaboration?.owner !== false && <button className="icon-button conversation-delete" title="Delete conversation" aria-label={`Delete ${conversation.title}`} onClick={() => deleteResource(`/api/conversations/${conversation.id}`, "Delete conversation?",
+          "This removes the conversation and its run history from the server.", () => { if (selectedId === conversation.id) selectConversation(null); })}><Trash2 size={13} /></button>}
       </div>)}{!conversations.length && <p className="sidebar-empty">Your conversations will appear here.<br />Start something good.</p>}</div>
       <div className="sidebar-bottom"><span className="connection-icon"><MonitorSmartphone size={18} /></span><div><strong>Pick up on any device</strong><p>One account. Every conversation.</p></div></div>
       <div className="server-state"><span className={`status-dot ${online ? "" : "offline"}`} />{online ? "Connected to your server" : "You're offline"}</div>
@@ -211,7 +252,9 @@ export function App() {
       <div className={`page-content ${section === "chat" ? "chat-content" : ""}`}>
         {section === "chat" && <ChatPanel key={user.id} conversationId={selectedId} agents={agents} hasProviders={providers.some((provider) => provider.hasKey)}
           hasVerifiedProvider={providers.some((provider) => provider.verification?.status === "verified")}
-          onSetup={() => setWizard(true)} onCreate={createConversation} onUpdated={refresh} />}
+          onSetup={() => setWizard(true)} onCreate={createConversation} onUpdated={refresh} collaboration={collaboration} />}
+        {section === "teams" && collaboration && <WorkspacesPanel workspaces={workspaces} agents={agents} options={collaboration}
+          onCreate={createConversation} onUpdated={refresh} />}
         {section === "agents" && <div className="settings-page"><div className="page-heading"><div><span className="eyebrow">PURPOSE-BUILT INTELLIGENCE</span><h1>Your agents</h1><p>Define once. Talk anywhere. Keep control.</p></div>
           <div className="button-group"><button className="button secondary" onClick={() => setWizard(true)}>Guided setup</button><button className="button secondary" disabled={!providers.length} onClick={() => fileInput.current?.click()}><Upload size={15} />Import</button>
             <button className="button primary" disabled={!providers.length} onClick={newAgent}><Plus size={16} />Create agent</button></div></div>
@@ -277,7 +320,9 @@ export function App() {
             </article>)}</div> : <EmptyState title="Give your agents a connection to the world" description="MCP servers can expose search, documents, databases, and actions. Credentials remain on your server." />}
           <div className="info-strip"><Globe size={18} /><div><strong>Your endpoints. Your boundaries.</strong><p>Custom model and MCP origins must be allowed by the server operator. Muse is configurable through a supported API protocol, not an assumed vendor integration.</p></div></div>
         </div>}
-        {section === "account" && <AccountPanel user={user} preferences={preferences} agents={agents} onPreferences={setPreferences} onSignOut={signOut} />}
+        {section === "account" && <AccountPanel user={user} preferences={preferences} agents={agents}
+          collaboration={collaboration} workspaces={workspaces} authMode={authMode}
+          onPreferences={(settings) => { setPreferences(settings); setDestinationOverride(undefined); }} onSignOut={signOut} />}
       </div>
     </main>
     {wizard && <FirstAgentWizard providers={providers} tools={allTools} onUpdated={refresh} onClose={() => setWizard(false)} onComplete={(id) => {

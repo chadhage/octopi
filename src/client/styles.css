@@ -506,6 +506,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .setup-checklist li[data-complete="true"] { color: var(--accent); }
 .setup-checklist li[data-complete="true"]::before { background: var(--accent); border-color: var(--accent); }
 .history-button { margin-left: auto; }
+.collaboration-list { display: grid; gap: 8px; list-style: none; margin: 12px 0; padding: 0; }
+.collaboration-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.collaboration-list .button-group { flex-wrap: wrap; }
 .run-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .run-metrics > div { background: var(--input); border: 1px solid var(--border); padding: 13px; border-radius: 9px; min-width: 0; }
 .run-metrics span { display: block; color: var(--subtle); font-size: 10px; margin-bottom: 7px; }
@@ -524,7 +527,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   .wizard-steps li { font-size: 9px; gap: 4px; }
   .page-heading > .button-group { flex-wrap: wrap; }
   .wizard-steps li > span { width: 19px; height: 19px; font-size: 9px; border-radius: 5px; }
-  .history-button { font-size: 9px; padding: 7px 8px; gap: 5px; }
+  .history-button { gap: 5px; }
+  .history-button .button { font-size: 9px; padding: 7px 8px; gap: 5px; }
   .chat-heading > div { flex: 1; }
   .chat-heading h1 { max-width: calc(100vw - 245px); }
   .run-metrics { gap: 9px; }

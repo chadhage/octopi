@@ -13,7 +13,21 @@ export interface ServerConfig {
   trustProxy: string | false;
   staticDirectory: string;
   copilotDirectory: string;
+  collaboration?: CollaborationConfig;
+  entra?: { tenantId: string; clientId: string; clientSecret: string };
 }
+
+const collaborationConfigSchema = z.object({
+  scopes: z.array(z.enum(["shared", "workspace"])).default(["shared", "workspace"]),
+  defaultScope: z.enum(["private", "shared"]).default("private"),
+  memberModeration: z.boolean().default(true),
+  memberAgentEditing: z.boolean().default(true),
+  defaultMemberModeration: z.boolean().default(false),
+  defaultMemberAgentEditing: z.boolean().default(false),
+}).strict().refine((p) => p.defaultScope === "private" || p.scopes.includes("shared"),
+  "Shared conversations must be allowed to make them the default.");
+export type CollaborationConfig = z.infer<typeof collaborationConfigSchema>;
+export const defaultCollaborationConfig = collaborationConfigSchema.parse({});
 
 function origin(value: string): string {
   const url = new URL(value);
@@ -31,6 +45,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     throw new Error("Production requires an HTTPS OCTOPI_PUBLIC_ORIGIN.");
   }
   const database = env.OCTOPI_DATABASE ? resolve(env.OCTOPI_DATABASE) : resolve("data", "octopi.sqlite");
+  const authMode = z.enum(["standalone", "entra"]).parse(env.OCTOPI_AUTH_MODE ?? "standalone");
+  if (authMode === "entra" && !publicOrigin.startsWith("https://") &&
+    !["localhost", "127.0.0.1"].includes(new URL(publicOrigin).hostname)) {
+    throw new Error("Entra sign-in requires HTTPS except on loopback.");
+  }
   return {
     host: env.OCTOPI_HOST ?? "127.0.0.1",
     port: z.coerce.number().int().min(1).max(65_535).parse(env.OCTOPI_PORT ?? 3000),
@@ -44,6 +63,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     trustProxy: env.OCTOPI_TRUST_PROXY || false,
     staticDirectory: resolve("dist", "client"),
     copilotDirectory: resolve(database, "..", "copilot"),
+    ...(env.OCTOPI_COLLABORATION_POLICY ? {
+      collaboration: collaborationConfigSchema.parse(JSON.parse(env.OCTOPI_COLLABORATION_POLICY)),
+    } : {}),
+    ...(authMode === "entra" ? { entra: z.object({
+      tenantId: z.string().uuid().transform((value) => value.toLowerCase()),
+      clientId: z.string().uuid(), clientSecret: z.string().min(1),
+    }).parse({
+      tenantId: env.OCTOPI_ENTRA_TENANT_ID, clientId: env.OCTOPI_ENTRA_CLIENT_ID,
+      clientSecret: env.OCTOPI_ENTRA_CLIENT_SECRET,
+    }) } : {}),
   };
 }
 

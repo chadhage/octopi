@@ -9,7 +9,8 @@ import staticFiles from "@fastify/static";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import {
-  agentSchema, loginSchema, mcpSchema, newPasswordSchema, preferencesSchema, providerSchema,
+  agentSchema, conversationDestinationSchema, conversationRulesSchema, loginSchema, mcpSchema, memberInputSchema,
+  newPasswordSchema, preferencesSchema, providerSchema, sharedAgentEditSchema, workspaceInputSchema,
 } from "../shared/contracts.ts";
 import type { UserView } from "../shared/contracts.ts";
 import type { Tool } from "../core/types.ts";
@@ -24,6 +25,7 @@ import type { BackendFactory } from "./runs.ts";
 import { Store } from "./store.ts";
 import { Connections } from "./connections.ts";
 import { diagnostics, readiness } from "./operations.ts";
+import { registerEntra } from "./entra.ts";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -39,6 +41,7 @@ export interface CreateAppOptions {
   fetch?: typeof globalThis.fetch;
   logger?: boolean;
   approvalTimeout?: number;
+  entraFetch?: typeof globalThis.fetch;
 }
 
 const resourceParams = z.object({ id: z.string().uuid() });
@@ -53,12 +56,18 @@ export async function createApp(options: CreateAppOptions = {}) {
   const app = Fastify({
     logger: options.logger === false ? false : {
       redact: ["req.headers.authorization", "req.headers.cookie", "res.headers.set-cookie"],
+      serializers: {
+        req: (request) => ({
+          method: request.method, url: request.url.startsWith("/api/auth/entra/") ? request.url.replace(/\?.*$/, "") : request.url,
+          hostname: request.hostname, remoteAddress: request.ip, remotePort: request.socket.remotePort ?? 0,
+        }),
+      },
     },
     bodyLimit: 256 * 1_024,
     trustProxy: config.trustProxy,
     requestTimeout: 30_000,
   });
-  const store = new Store(config.database, config.encryptionKey);
+  const store = new Store(config.database, config.encryptionKey, config);
   const dummyHash = await hashPassword(randomBytes(32).toString("base64"));
   const runs = new RunManager({
     store, config, logger: app.log,
@@ -110,9 +119,10 @@ export async function createApp(options: CreateAppOptions = {}) {
       }
     }
     const pathname = request.url.split("?")[0];
-    if (pathname === "/api/health" || pathname === "/api/ready") return;
+    if (pathname === "/api/health" || pathname === "/api/ready" || pathname === "/api/auth/mode" ||
+      pathname === "/api/auth/entra/start" || pathname === "/api/auth/entra/callback") return;
     const token = request.cookies.octopi_session;
-    const session = token ? store.getSession(token) : undefined;
+    const session = token ? store.getSession(token, config.entra?.tenantId) : undefined;
     if (session) {
       request.user = { id: session.id, username: session.username };
       request.sessionId = session.sessionId;
@@ -148,11 +158,14 @@ export async function createApp(options: CreateAppOptions = {}) {
     reply.header("Content-Disposition", 'attachment; filename="octopi-diagnostics.json"');
     return diagnostics(store, runs, app.log, owner(request));
   });
+  app.get("/api/auth/mode", async () => ({ mode: config.entra ? "entra" : "standalone" }));
+  registerEntra(app, store, config, options.entraFetch);
   app.post("/api/auth/login", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (request, reply) => {
+    if (config.entra) throw new HttpError(403, "This server requires Microsoft Entra sign-in.");
     const input = loginSchema.parse(request.body);
     const user = store.findUser(input.username);
-    const valid = await verifyPassword(input.password, user?.passwordHash ?? dummyHash);
-    if (!user || !valid) throw new HttpError(401, "Incorrect username or password.");
+    const valid = await verifyPassword(input.password, user?.passwordHash === "entra-only" ? dummyHash : user?.passwordHash ?? dummyHash);
+    if (!user || !valid || user.passwordHash === "entra-only") throw new HttpError(401, "Incorrect username or password.");
     const session = store.createSession(user.id, request.headers["user-agent"] ?? "API client");
     reply.setCookie("octopi_session", session.token, {
       httpOnly: true, secure: config.publicOrigin.startsWith("https:"), sameSite: "strict",
@@ -164,6 +177,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.get("/api/preferences", async (request) => store.getPreferences(owner(request)));
   app.put("/api/preferences", async (request) => {
     const input = preferencesSchema.parse(request.body);
+    const destination = input.conversationDestination;
+    if (destination && destination.scope !== "private") {
+      store.collaboration.requireScope(owner(request), destination.scope);
+      if (destination.scope === "workspace") store.collaboration.workspaceDetail(owner(request), destination.workspaceId);
+    }
     store.savePreferences(owner(request), input);
     return input;
   });
@@ -183,6 +201,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     return reply.code(204).send();
   });
   app.post("/api/account/password", { config: { rateLimit: { max: 5, timeWindow: "1 minute" } } }, async (request, reply) => {
+    if (config.entra) throw new HttpError(403, "Your password is managed by Microsoft Entra.");
     const input = z.object({ currentPassword: z.string().max(1_024), newPassword: newPasswordSchema }).parse(request.body);
     const user = store.getUser(owner(request));
     if (!await verifyPassword(input.currentPassword, user.passwordHash)) {
@@ -311,12 +330,110 @@ export async function createApp(options: CreateAppOptions = {}) {
     } finally { await connection.close(); }
   });
 
-  app.get("/api/conversations", async (request) => ({ conversations: store.listConversations(owner(request)) }));
+  const collaboration = store.collaboration;
+  const memberParams = resourceParams.extend({ memberId: z.string().uuid() });
+  const workspaceAgentParams = resourceParams.extend({ agentId: z.string().uuid() });
+  const agentIdBody = z.object({ agentId: z.string().uuid() });
+  app.get("/api/workspaces/:id", async (request) => collaboration.workspaceDetail(owner(request), getId(request)));
+  app.post("/api/workspaces", async (request, reply) => reply.code(201).send({
+    id: collaboration.saveWorkspace(owner(request), workspaceInputSchema.parse(request.body)),
+  }));
+  app.put("/api/workspaces/:id", async (request) => ({
+    id: collaboration.saveWorkspace(owner(request), workspaceInputSchema.parse(request.body), getId(request)),
+  }));
+  app.put("/api/workspaces/:id/members", async (request, reply) => {
+    const { username, role } = memberInputSchema.parse(request.body);
+    collaboration.setWorkspaceMember(owner(request), getId(request), username, role);
+    return reply.code(204).send();
+  });
+  app.delete("/api/workspaces/:id/members/:memberId", async (request, reply) => {
+    const { id, memberId } = memberParams.parse(request.params);
+    collaboration.removeWorkspaceMember(owner(request), id, memberId);
+    return reply.code(204).send();
+  });
+  app.post("/api/workspaces/:id/agents", async (request, reply) => {
+    const { agentId } = agentIdBody.parse(request.body);
+    return reply.code(201).send({ id: collaboration.publishAgent(owner(request), getId(request), agentId) });
+  });
+  app.put("/api/workspaces/:id/agents/:agentId", async (request, reply) => {
+    const { id, agentId } = workspaceAgentParams.parse(request.params);
+    collaboration.editWorkspaceAgent(owner(request), id, agentId, sharedAgentEditSchema.parse(request.body));
+    return reply.code(204).send();
+  });
+  app.delete("/api/workspaces/:id/agents/:agentId", async (request, reply) => {
+    const { id, agentId } = workspaceAgentParams.parse(request.params);
+    collaboration.unpublishAgent(owner(request), id, agentId);
+    return reply.code(204).send();
+  });
+  app.get("/api/conversations", async (request) => {
+    const userId = owner(request);
+    return { conversations: store.listConversations(userId), workspaces: collaboration.listWorkspaces(userId),
+      collaboration: collaboration.options(userId) };
+  });
   app.post("/api/conversations", async (request, reply) => {
-    const { agentId } = z.object({ agentId: z.string().uuid() }).parse(request.body);
-    return reply.code(201).send({ id: store.createConversation(owner(request), agentId) });
+    const userId = owner(request);
+    const { agentId, destination, memberModeration } = agentIdBody.extend({
+      destination: conversationDestinationSchema.optional(), memberModeration: z.boolean().optional(),
+    }).parse(request.body);
+    const target = destination ?? store.getPreferences(userId).conversationDestination ??
+      { scope: collaboration.options(userId).defaultScope };
+    return reply.code(201).send({ id: store.createConversation(userId, agentId, target, memberModeration) });
+  });
+  app.get("/api/conversations/:id/members", async (request) => ({ members: collaboration.conversationMembers(owner(request), getId(request)) }));
+  app.put("/api/conversations/:id/sharing", async (request, reply) => {
+    const { shared, memberModeration } = conversationRulesSchema.extend({ shared: z.boolean() }).parse(request.body);
+    collaboration.setConversationSharing(owner(request), getId(request), shared, memberModeration);
+    return reply.code(204).send();
+  });
+  app.put("/api/conversations/:id/members", async (request, reply) => {
+    const { username } = memberInputSchema.pick({ username: true }).parse(request.body);
+    collaboration.addConversationMember(owner(request), getId(request), username);
+    return reply.code(204).send();
+  });
+  app.delete("/api/conversations/:id/members/:memberId", async (request, reply) => {
+    const { id, memberId } = memberParams.parse(request.params);
+    collaboration.removeConversationMember(owner(request), id, memberId);
+    return reply.code(204).send();
   });
   app.get("/api/conversations/:id", async (request) => store.conversationDetail(owner(request), getId(request)));
+  app.get("/api/conversations/:id/live", async (request, reply) => {
+    const userId = owner(request);
+    const id = getId(request);
+    collaboration.requireConversation(userId, id);
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store, no-transform",
+      "X-Accel-Buffering": "no", "X-Content-Type-Options": "nosniff",
+    });
+    streams.add(reply.raw);
+    let version = "";
+    let heartbeat = Date.now();
+    const poll = () => {
+      if (reply.raw.destroyed || reply.raw.writableEnded || reply.raw.writableNeedDrain) return;
+      try {
+        const session = store.getSession(request.cookies.octopi_session ?? "", config.entra?.tenantId);
+        const current = session && collaboration.conversation(userId, id);
+        if (!current) {
+          reply.raw.end(`data: ${JSON.stringify({ type: "revoked" })}\n\n`);
+          return;
+        }
+        const nextVersion = `${current.revision}:${current.canModerate}`;
+        if (nextVersion !== version) {
+          version = nextVersion;
+          reply.raw.write(`data: ${JSON.stringify({ type: "changed", revision: current.revision })}\n\n`);
+        } else if (Date.now() - heartbeat >= 15_000) {
+          heartbeat = Date.now();
+          reply.raw.write(": heartbeat\n\n");
+        }
+      } catch (error) {
+        request.log.warn({ err: error, conversationId: id }, "Conversation event stream failed");
+        reply.raw.end(`data: ${JSON.stringify({ type: "error" })}\n\n`);
+      }
+    };
+    const timer = setInterval(poll, 200);
+    reply.raw.on("close", () => { clearInterval(timer); streams.delete(reply.raw); });
+    poll();
+  });
   app.get("/api/conversations/:id/runs", async (request) => ({ runs: store.listRuns(owner(request), getId(request)) }));
   app.delete("/api/conversations/:id", async (request, reply) => {
     store.deleteConversation(owner(request), getId(request));
@@ -354,7 +471,7 @@ export async function createApp(options: CreateAppOptions = {}) {
   app.get("/api/runs/:id/events", async (request, reply) => {
     const userId = owner(request);
     const runId = getId(request);
-    store.getRun(userId, runId);
+    const { conversationId } = store.getRun(userId, runId);
     let cursor = z.coerce.number().int().min(0).parse(request.headers["last-event-id"] ?? 0);
     reply.hijack();
     reply.raw.writeHead(200, {
@@ -369,9 +486,10 @@ export async function createApp(options: CreateAppOptions = {}) {
     let backpressure = false;
     let heartbeat = Date.now();
     const readEvents = () => {
-      if (backpressure || reply.raw.destroyed) return;
-      if (!store.getSession(request.cookies.octopi_session ?? "")) {
-        reply.raw.write(`data: ${JSON.stringify({ type: "error", message: "Session expired. Sign in again.", cancelled: false })}\n\n`);
+      if (backpressure || reply.raw.destroyed || reply.raw.writableEnded) return;
+      if (!store.getSession(request.cookies.octopi_session ?? "", config.entra?.tenantId) ||
+        !collaboration.conversation(userId, conversationId)) {
+        reply.raw.write(`data: ${JSON.stringify({ type: "error", message: "Session or conversation access expired.", cancelled: false })}\n\n`);
         reply.raw.end();
         return;
       }
