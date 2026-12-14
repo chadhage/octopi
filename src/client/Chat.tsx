@@ -225,7 +225,7 @@ export function ChatPanel({ conversationId, agents, hasProviders, hasVerifiedPro
       <p>{detail.agent.name}<span className="separator" />{detail.agent.model}{shared && <><span className="separator" />
         <span role="status">{live ? "Multiplayer live" : "Connecting to multiplayer"}</span></>}</p></div>
       <div className="button-group history-button">
-        {access?.owner && collaboration && (shared || collaboration.shared) && <button className="button secondary small-button"
+        {access?.owner && !access.personalPlugin && collaboration && (shared || collaboration.shared) && <button className="button secondary small-button"
           onClick={() => setSharing(true)}><Users size={14} />{access.scope === "workspace" ? "Permissions" : "Share"}</button>}
         <button className="button secondary small-button" onClick={() => setInspector(true)}><History size={14} />Run history</button>
       </div></div>
@@ -260,7 +260,8 @@ export function ChatPanel({ conversationId, agents, hasProviders, hasVerifiedPro
     </div>
     <div className="composer-area">
       {error && <div role="alert" className="inline-error"><CircleAlert size={16} />{error}</div>}
-      {access?.readOnly && <p className="run-status" role="status">Read-only: the team agent was unpublished.</p>}
+      {access?.readOnly && <p className="run-status" role="status">{access.pluginRemoved ?
+        "Read-only: a plugin used by this conversation was removed." : "Read-only: the team agent was unpublished."}</p>}
       {!!access?.queued && <p className="run-status" role="status">{access.queued} queued {access.queued === 1 ? "turn" : "turns"}</p>}
       {runId && <p className="run-status" role="status"><LoaderCircle size={13} className="spin" />
         {connection === "Reconnecting" ? "Reconnecting. Your run continues on the server." : approvals.length ?

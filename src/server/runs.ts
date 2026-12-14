@@ -62,7 +62,7 @@ export class RunManager {
   }
 
   start(userId: string, conversationId: string, input: string) {
-    const access = this.store.collaboration.requireConversation(userId, conversationId);
+    const access = this.store.collaboration.requireWritable(userId, conversationId);
     if (access.scope !== "private") {
       const queued = this.store.enqueueRun(userId, conversationId, input);
       this.drainQueue();
@@ -70,7 +70,7 @@ export class RunManager {
     }
     if (this.atCapacity(userId)) throw new HttpError(429, "At most four runs may be active per user.");
     const run = this.store.beginRun(userId, conversationId, input);
-    this.launch(run, !!access.collaborativeHistory);
+    this.launch(run, !!access.collaborativeHistory || access.personalPlugin);
     return run;
   }
 
@@ -90,6 +90,15 @@ export class RunManager {
     this.drainQueue();
   }
 
+  revokeRemovedPluginRuns(userId: string) {
+    for (const task of this.tasks.values()) {
+      if (task.userId === userId && this.store.collaboration.conversation(userId, task.conversationId)?.pluginRemoved) {
+        task.controller.abort(new Error("A plugin used by this conversation was removed."));
+      }
+    }
+    this.drainQueue();
+  }
+
   private drainQueue() {
     if (this.closing) return;
     // Read fresh heads after rejecting stale entries so a revoked submitter cannot block the thread.
@@ -103,7 +112,8 @@ export class RunManager {
         if (ownerAccess.readOnly || !access || access.scope === "private" || !(access.scope === "shared" ? options.shared : options.workspaces)) {
           const run = this.store.getRun(entry.ownerId, entry.id);
           this.store.finishRun(run, "cancelled", { type: "error", cancelled: true, code: "COLLABORATION_REVOKED",
-            message: ownerAccess.readOnly ? "This queued turn was cancelled because the team agent was unpublished." :
+            message: ownerAccess.pluginRemoved ? "This queued turn was cancelled because a plugin was removed." :
+              ownerAccess.readOnly ? "This queued turn was cancelled because the team agent was unpublished." :
               "This queued turn was cancelled because collaboration access changed." });
           rejected = true;
           continue;

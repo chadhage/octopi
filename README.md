@@ -301,6 +301,9 @@ domains are not aliases. Production always requires the exact public origin.
 | `GET /api/agents/:id/export?format=json\|skill` | Portable export |
 | `GET/POST /api/mcp`, `PUT/DELETE /api/mcp/:id` | Remote MCP connections |
 | `POST /api/mcp/:id/tools`, `GET /api/tools` | MCP discovery / installed tools |
+| `GET/POST /api/plugins` | Browse the operator catalog and your installations, or install a manifest |
+| `GET /api/plugins/:id/export`, `DELETE /api/plugins/:id` | Share a credential-free package or remove your installation |
+| `POST /api/plugins/:id/conversations` | Start a personal chat from a packaged skill or agent |
 | `GET/POST /api/conversations`, `GET/DELETE /api/conversations/:id` | Conversations |
 | `PUT /api/conversations/:id/sharing`, `GET/PUT /api/conversations/:id/members`, `DELETE /api/conversations/:id/members/:memberId` | Conversation policy and member grants |
 | `GET /api/conversations/:id/live` | Authenticated SSE notifications to reload shared conversation state |
@@ -385,6 +388,7 @@ See [.env.example](./.env.example). Setup normally creates `.env` for you.
 | `OCTOPI_TRUST_PROXY` | Unset; optionally a trusted proxy address/CIDR |
 | `OCTOPI_COLLABORATION_POLICY` | Optional JSON scope and delegation limits |
 | `OCTOPI_ISOLATED_TOOLS` | Optional JSON tool catalog; disabled by default |
+| `OCTOPI_PLUGIN_CATALOG` | Optional JSON array of discoverable plugin manifests; visible to signed-in users |
 | `OCTOPI_AUTH_MODE` | `standalone`; use `entra` for tenant-managed OIDC sign-in |
 | `OCTOPI_ENTRA_TENANT_ID` | Directory tenant ID; required in Entra mode |
 | `OCTOPI_ENTRA_CLIENT_ID` | Web application client ID; required in Entra mode |
@@ -396,6 +400,55 @@ credentials, query-string secrets, and fragments are rejected; place MCP secrets
 in authentication headers. Outbound redirects are disabled. The operator must
 only allow trusted origins; allowing internal HTTP endpoints intentionally grants
 the server access to them.
+
+### Plugins
+
+Open **Plugins** to browse the server catalog or import an `.octopi-plugin.json`
+file. Review its instructions, tools, and endpoints before installing it.
+Installation applies to your account on every device. Choose one of your
+model connections to start a personal chat from a skill or agent. To share
+the package, use **Share package** to download a manifest another user can
+import. This does not share your credentials, model connections, or chats.
+
+A plugin is a declarative, versioned JSON package, not an executable installer.
+For example:
+
+```json
+{
+  "format": "octopi.plugin.v1",
+  "id": "travel-planner",
+  "version": "1.0.0",
+  "name": "Travel planner",
+  "description": "Review itineraries and look up travel records.",
+  "skills": [
+    { "id": "itinerary", "name": "Review an itinerary", "instructions": "Check the itinerary for conflicts." }
+  ],
+  "agents": [
+    { "id": "planner", "name": "Trip planner", "instructions": "Help plan the trip.", "skills": ["itinerary"] }
+  ],
+  "connections": [
+    { "id": "records", "name": "Travel records", "url": "https://tools.example/mcp", "tools": ["lookup_trip"] }
+  ]
+}
+```
+
+Only one capability is required: `skills`, `agents`, `connections`, and
+top-level `tools` can otherwise be omitted. An agent can reference packaged
+skills by ID. Top-level `tools` references operator-configured isolated tools
+by name; it never installs code or container images. Remote services run
+independently and are integrated through the existing Streamable HTTP MCP
+connector. The operator must allow their origins. Installation does not
+contact them. Use **Connections** to enter authentication headers separately
+and discover tools. Listed tools are available to plugin chats, subject to
+per-call approval; MCP tool names must match the service's published names.
+Octopi does not install plugins into external applications.
+
+Removing a plugin removes its managed connections and saved headers, cancels
+dependent work, and leaves dependent conversations readable but unable to
+start new turns. It does not undo external actions or remove unrelated
+connections. Personal agents that referenced removed MCP tools must be
+reconfigured for new chats. To change versions, remove the existing plugin
+and install the replacement; reinstalling does not reactivate old chats.
 
 ### Isolated custom tools
 

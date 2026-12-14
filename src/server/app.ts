@@ -28,6 +28,8 @@ import { registerEntra } from "./entra.ts";
 import { sessionCookieFor } from "./auth-cookies.ts";
 import { createIsolatedTools } from "./tool-runner.ts";
 import type { PodmanCommand } from "./tool-runner.ts";
+import { maxPluginBytes, pluginCatalogSchema, pluginLaunchSchema, pluginManifestSchema } from "../shared/plugins.ts";
+import { Plugins } from "./plugins.ts";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -55,6 +57,7 @@ function owner(request: FastifyRequest): string {
 
 export async function createApp(options: CreateAppOptions = {}) {
   const config = options.config ?? loadConfig();
+  const pluginCatalog = pluginCatalogSchema.parse(config.pluginCatalog ?? []);
   const sessionCookie = sessionCookieFor(config.publicOrigin);
   const app = Fastify({
     logger: options.logger === false ? false : {
@@ -83,6 +86,7 @@ export async function createApp(options: CreateAppOptions = {}) {
     ...(options.approvalTimeout ? { approvalTimeout: options.approvalTimeout } : {}),
   });
   const connections = new Connections(store, runs.backendFactory, config.allowedOrigins);
+  const plugins = new Plugins(store, config.allowedOrigins, new Set(tools.map(({ name }) => name)));
   const streams = new Set<ServerResponse>();
   const allowedOrigins = new Set([
     config.publicOrigin,
@@ -282,6 +286,25 @@ export async function createApp(options: CreateAppOptions = {}) {
       name: tool.name, displayName: tool.displayName ?? tool.name, description: tool.description,
     })),
   }));
+  app.get("/api/plugins", async (request) => ({ catalog: pluginCatalog, installed: plugins.list(owner(request)) }));
+  app.post("/api/plugins", { bodyLimit: maxPluginBytes }, async (request, reply) => {
+    const manifest = pluginManifestSchema.parse(request.body);
+    return reply.code(201).send({ id: plugins.install(owner(request), manifest) });
+  });
+  app.get("/api/plugins/:id/export", async (request, reply) => {
+    const { manifest } = plugins.get(owner(request), getId(request));
+    return reply.header("Content-Disposition", `attachment; filename="${manifest.id}.octopi-plugin.json"`).send(manifest);
+  });
+  app.post("/api/plugins/:id/conversations", async (request, reply) => {
+    const id = plugins.start(owner(request), getId(request), pluginLaunchSchema.parse(request.body));
+    return reply.code(201).send({ id });
+  });
+  app.delete("/api/plugins/:id", async (request, reply) => {
+    const userId = owner(request);
+    plugins.remove(userId, getId(request));
+    runs.revokeRemovedPluginRuns(userId);
+    return reply.code(204).send();
+  });
   app.get("/api/mcp", async (request) => ({ servers: store.listMcp(owner(request)) }));
   function validateMcp(input: z.infer<typeof mcpSchema>) {
     try {

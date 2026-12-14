@@ -351,8 +351,10 @@ export class Store {
   }
 
   listMcp(userId: string): McpView[] {
+    const managed = this.db.prepare("SELECT 1 FROM plugin_connections WHERE resource_id=?");
     return this.resources(userId, "mcp").map((row) => ({
       ...mcpConfig.parse(JSON.parse(row.payload)), id: row.id,
+      ...(managed.get(row.id) ? { managedByPlugin: true } : {}),
       headerNames: row.secret ? Object.keys(z.record(z.string(), z.string()).parse(
         JSON.parse(this.vault.open(row.secret, `${userId}:${row.id}:mcp`)),
       )) : [],
@@ -372,6 +374,10 @@ export class Store {
   saveMcp(userId: string, input: McpInput, id: string = randomUUID()) {
     const existing = this.db.prepare("SELECT id FROM resources WHERE id=?").get(id)
       ? this.resource(userId, "mcp", id) : undefined;
+    if (existing && this.db.prepare("SELECT 1 FROM plugin_connections WHERE resource_id=?").get(id) &&
+      mcpConfig.parse(JSON.parse(existing.payload)).url !== input.url) {
+      throw new HttpError(409, "A plugin connection's endpoint is managed by its package.");
+    }
     if (existing?.secret && input.headers === undefined) {
       const previous = mcpConfig.parse(JSON.parse(existing.payload));
       if (new URL(previous.url).origin !== new URL(input.url).origin) {
@@ -386,6 +392,9 @@ export class Store {
 
   deleteMcp(userId: string, id: string) {
     this.resource(userId, "mcp", id);
+    if (this.db.prepare("SELECT 1 FROM plugin_connections WHERE resource_id=?").get(id)) {
+      throw new HttpError(409, "Remove the plugin to delete this connection.");
+    }
     this.db.prepare("DELETE FROM resources WHERE user_id=? AND id=?").run(userId, id);
   }
 
@@ -397,12 +406,21 @@ export class Store {
     }
     this.collaboration.validateRules({ memberModeration });
     const agent = team?.agent ?? this.getAgent(userId, agentId);
+    return this.insertConversation(team?.ownerId ?? userId, agentId, agent, destination, memberModeration);
+  }
+
+  createPluginConversation(userId: string, installationId: string, agent: AgentInput) {
+    return this.insertConversation(userId, installationId, agentSchema.parse(agent), { scope: "private" }, undefined, installationId);
+  }
+
+  private insertConversation(userId: string, agentId: string, agent: AgentInput, destination: ConversationDestination,
+    memberModeration?: boolean, installationId?: string) {
     const id = randomUUID();
-    this.db.prepare(`INSERT INTO conversations(id,user_id,agent_id,provider_id,agent_json,title,updated_at,workspace_id,shared,member_moderation,collaborative_history)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(id, team?.ownerId ?? userId, agentId, agent.providerId, JSON.stringify(agent), "New conversation", Date.now(),
+    this.db.prepare(`INSERT INTO conversations(id,user_id,agent_id,provider_id,agent_json,title,updated_at,workspace_id,shared,member_moderation,collaborative_history,plugin_installation_id)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(id, userId, agentId, agent.providerId, JSON.stringify(agent), "New conversation", Date.now(),
         destination.scope === "workspace" ? destination.workspaceId : null, Number(destination.scope === "shared"),
-        memberModeration === undefined ? null : Number(memberModeration), Number(destination.scope !== "private"));
+        memberModeration === undefined ? null : Number(memberModeration), Number(destination.scope !== "private"), installationId ?? null);
     return id;
   }
 
@@ -422,8 +440,8 @@ export class Store {
       const view = conversationRow.parse(row);
       const access = this.collaboration.conversation(userId, view.id);
       if (!access) return [];
-      const { scope, workspaceId, owner, canModerate, memberModeration, queued, readOnly } = access;
-      return [{ ...view, collaboration: { scope, workspaceId, owner, canModerate, memberModeration, queued, readOnly } }];
+      const { scope, workspaceId, owner, canModerate, memberModeration, queued, readOnly, pluginRemoved, personalPlugin } = access;
+      return [{ ...view, collaboration: { scope, workspaceId, owner, canModerate, memberModeration, queued, readOnly, pluginRemoved, personalPlugin } }];
     });
   }
 
@@ -465,6 +483,7 @@ export class Store {
 
   beginRun(userId: string, conversationId: string, input: string): RunRecord {
     this.conversation(userId, conversationId);
+    this.collaboration.requireWritable(userId, conversationId);
     return this.transaction(() => {
       if (this.db.prepare("SELECT id FROM runs WHERE conversation_id=? AND status IN ('running','awaiting-approval')").get(conversationId)) {
         throw new HttpError(409, "This conversation already has an active run.");
@@ -475,9 +494,8 @@ export class Store {
 
   enqueueRun(userId: string, conversationId: string, input: string) {
     return this.transaction(() => {
-      const access = this.collaboration.requireConversation(userId, conversationId);
+      const access = this.collaboration.requireWritable(userId, conversationId);
       if (access.scope === "private") throw new HttpError(409, "This conversation does not accept queued turns.");
-      if (access.readOnly) throw new HttpError(409, "This conversation is read-only because the team agent was unpublished.");
       this.collaboration.requireScope(userId, access.scope);
       this.collaboration.requireScope(access.ownerId, access.scope);
       if (access.queued >= 20) throw new HttpError(429, "This conversation already has 20 queued turns.");
@@ -505,6 +523,7 @@ export class Store {
   readyQueuedRuns() {
     return this.db.prepare(`SELECT r.id,r.submitted_by AS submittedBy,c.user_id AS ownerId,r.conversation_id AS conversationId
       FROM runs r JOIN conversations c ON c.id=r.conversation_id WHERE r.status='queued' AND (
+        c.plugin_removed=1 OR
         (c.workspace_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM workspace_agents a WHERE a.workspace_id=c.workspace_id AND a.id=c.agent_id))
         OR NOT EXISTS(
         SELECT 1 FROM runs earlier WHERE earlier.conversation_id=r.conversation_id AND
@@ -517,9 +536,7 @@ export class Store {
   promoteRun(ownerId: string, id: string) {
     return this.transaction(() => {
       const run = this.getRun(ownerId, id);
-      if (this.collaboration.requireConversation(ownerId, run.conversationId).readOnly) {
-        throw new HttpError(409, "This conversation is read-only because the team agent was unpublished.");
-      }
+      this.collaboration.requireWritable(ownerId, run.conversationId);
       const now = Date.now();
       this.db.prepare("UPDATE runs SET status='running',started_at=? WHERE id=?").run(now, id);
       this.db.prepare("UPDATE messages SET status='pending' WHERE id=?").run(run.assistantMessageId);

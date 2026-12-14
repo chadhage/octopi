@@ -44,7 +44,7 @@ export const mcpSchema = z.object({
   headers: z.record(z.string().regex(/^[!#$%&'*+.^_`|~0-9a-zA-Z-]+$/), z.string().max(16_384)).optional(),
 });
 export type McpInput = z.infer<typeof mcpSchema>;
-export type McpView = Omit<McpInput, "headers"> & { id: string; headerNames: string[] };
+export type McpView = Omit<McpInput, "headers"> & { id: string; headerNames: string[]; managedByPlugin?: boolean | undefined };
 export interface ToolView { name: string; displayName: string; description: string }
 
 export const loginSchema = z.object({
@@ -84,6 +84,7 @@ export const collaborationViewSchema = z.object({
   scope: conversationScopeSchema, workspaceId: z.string().nullable(), owner: z.boolean(),
   canModerate: z.boolean(), memberModeration: z.boolean().optional(), queued: z.number().int().nonnegative(),
   readOnly: z.boolean().optional(),
+  pluginRemoved: z.boolean().optional(), personalPlugin: z.boolean().optional(),
 });
 export const collaborationOptionsSchema = z.object({
   shared: z.boolean(), workspaces: z.boolean(), memberModeration: z.boolean(), memberAgentEditing: z.boolean(),
@@ -141,6 +142,7 @@ export const providerViewSchema = providerSchema.omit({ apiKey: true }).extend({
 });
 export const agentViewSchema = agentSchema.extend({ id: z.string() });
 export const mcpViewSchema = mcpSchema.omit({ headers: true }).extend({
+  managedByPlugin: z.boolean().optional(),
   id: z.string(), headerNames: z.array(z.string()),
 });
 export const toolViewSchema = z.object({ name: z.string(), displayName: z.string(), description: z.string() });

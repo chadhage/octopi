@@ -4,7 +4,7 @@ import { z } from "zod";
 import {
   ArrowRight, Bot, Cable, ChevronRight, CircleAlert, Download, FileJson,
   Globe, KeyRound, LoaderCircle, Menu, MessageSquare, MonitorSmartphone,
-  Pencil, Plus, Search, Settings2, ShieldCheck, Sparkles, Trash2, Upload, Users, X,
+  Package, Pencil, Plus, Search, Settings2, ShieldCheck, Sparkles, Trash2, Upload, Users, X,
 } from "lucide-react";
 import {
   agentPackageSchema, agentViewSchema, collaborationOptionsSchema, conversationViewSchema, mcpViewSchema,
@@ -22,12 +22,14 @@ import { ConnectionProbe } from "./ConnectionProbe.tsx";
 import { FirstAgentWizard } from "./FirstAgentWizard.tsx";
 import { destinationFromKey, destinationKey, DestinationSelect, WorkspacesPanel } from "./Collaboration.tsx";
 import type { CollaborationOptions, Workspace } from "./Collaboration.tsx";
+import { PluginsPanel } from "./Plugins.tsx";
 
-type Section = "chat" | "teams" | "agents" | "connections" | "account";
+type Section = "chat" | "teams" | "agents" | "plugins" | "connections" | "account";
 const sections = [
   { id: "chat" as const, label: "Conversations", icon: MessageSquare },
   { id: "teams" as const, label: "Team workspaces", icon: Users },
   { id: "agents" as const, label: "Agents", icon: Bot },
+  { id: "plugins" as const, label: "Plugins", icon: Package },
   { id: "connections" as const, label: "Connections", icon: Cable },
   { id: "account" as const, label: "Account & preferences", icon: Settings2 },
 ];
@@ -198,7 +200,7 @@ export function App() {
     setAgentDraft({ ...value.agent, providerId: providers[0]?.id ?? "", enabledTools: [] });
     setEditor("agent");
   }
-  const allTools = [...new Map([...localTools, ...Object.values(remoteTools).flat()].map((tool) => [tool.name, tool])).values()];
+  const allTools = [...new Map([...localTools, ...servers.flatMap(({ id }) => remoteTools[id] ?? [])].map((tool) => [tool.name, tool])).values()];
   const availableAgents = target?.scope === "workspace" ?
     (targetWorkspaceId && teamAgents?.workspaceId === targetWorkspaceId ? teamAgents.agents : []) : agents;
   const preferredAgent = [newAgentId, preferences.defaultAgentId].find((id) => availableAgents.some((agent) => agent.id === id)) ??
@@ -255,6 +257,8 @@ export function App() {
           onSetup={() => setWizard(true)} onCreate={createConversation} onUpdated={refresh} collaboration={collaboration} />}
         {section === "teams" && collaboration && <WorkspacesPanel workspaces={workspaces} agents={agents} options={collaboration}
           onCreate={createConversation} onUpdated={refresh} />}
+        {section === "plugins" && <PluginsPanel key={user.id} providers={providers} onUpdated={refresh} onOpen={selectConversation}
+          onConnections={(tab) => { setConnectionTab(tab); navigate("connections"); }} />}
         {section === "agents" && <div className="settings-page"><div className="page-heading"><div><span className="eyebrow">PURPOSE-BUILT INTELLIGENCE</span><h1>Your agents</h1><p>Define once. Talk anywhere. Keep control.</p></div>
           <div className="button-group"><button className="button secondary" onClick={() => setWizard(true)}>Guided setup</button><button className="button secondary" disabled={!providers.length} onClick={() => fileInput.current?.click()}><Upload size={15} />Import</button>
             <button className="button primary" disabled={!providers.length} onClick={newAgent}><Plus size={16} />Create agent</button></div></div>
@@ -312,9 +316,9 @@ export function App() {
               }}>{working === `discover-${server.id}` ? <LoaderCircle className="spin" size={15} /> : <Search size={15} />}Discover tools</button>
               <div className="connection-card-footer"><span className="credential-state"><ShieldCheck size={13} />Approval per call</span><div className="button-group">
                 <button className="icon-button" aria-label={`Edit MCP ${server.name}`} onClick={() => { setMcpDraft(server); setEditor("mcp"); }}><Pencil size={15} /></button>
-                <button className="icon-button danger-hover" aria-label={`Delete MCP ${server.name}`} onClick={() => deleteResource(`/api/mcp/${server.id}`, "Remove MCP server?", "Agents with tools from this server will need to be reconfigured.", () => setRemoteTools((current) => {
+                {!server.managedByPlugin && <button className="icon-button danger-hover" aria-label={`Delete MCP ${server.name}`} onClick={() => deleteResource(`/api/mcp/${server.id}`, "Remove MCP server?", "Agents with tools from this server will need to be reconfigured.", () => setRemoteTools((current) => {
                   const next = { ...current }; delete next[server.id]; return next;
-                }))}><Trash2 size={15} /></button>
+                }))}><Trash2 size={15} /></button>}
               </div></div>
               {!!remoteTools[server.id]?.length && <details className="discovered-tools"><summary>View tools</summary>{remoteTools[server.id]?.map((tool) => <p key={tool.name}><strong>{tool.displayName}</strong><small>{tool.description}</small></p>)}</details>}
             </article>)}</div> : <EmptyState title="Give your agents a connection to the world" description="MCP servers can expose search, documents, databases, and actions. Credentials remain on your server." />}

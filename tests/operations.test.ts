@@ -50,7 +50,7 @@ test("a legacy database upgrades transactionally without losing credentials, his
   legacy.close();
   const store = new Store(filename, key);
   try {
-    assert.equal(store.schemaVersion, 3);
+    assert.equal(store.schemaVersion, 4);
     assert.equal(await verifyPassword(password, store.getUser(userId).passwordHash), true);
     assert.equal(store.getSession("legacy-fixture-session-token")?.id, userId);
     assert.equal(store.getProvider(userId, providerId).apiKey, "legacy-fixture-key");

@@ -170,7 +170,8 @@ export function McpEditor({ initial, onSave, onClose }: {
     <form className="form-stack" onSubmit={(event) => { void submit(event); }}>
       <Field label="Server name"><input autoFocus required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></Field>
       <Field label="Streamable HTTP URL" hint="The exact endpoint, such as https://tools.example/mcp. Its origin must be allowed by the operator.">
-        <input required type="url" placeholder="https://tools.example/mcp" value={url} onChange={(event) => setUrl(event.target.value)} />
+        <input required type="url" placeholder="https://tools.example/mcp" value={url} readOnly={initial?.managedByPlugin}
+          onChange={(event) => setUrl(event.target.value)} />
       </Field>
       <Field label="Authentication headers (JSON)" hint={initial?.headerNames.length ?
         `Saved: ${initial.headerNames.join(", ")}. Leave blank to keep; enter {} to clear. Values are never returned.` :

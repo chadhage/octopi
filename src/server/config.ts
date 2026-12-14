@@ -3,6 +3,8 @@ import { z } from "zod";
 import { parseEncryptionKey } from "./crypto.ts";
 import { isolatedToolsSchema } from "./tool-runner.ts";
 import type { IsolatedToolDefinition } from "./tool-runner.ts";
+import { pluginCatalogSchema } from "../shared/plugins.ts";
+import type { PluginManifest } from "../shared/plugins.ts";
 
 export interface ServerConfig {
   host: string;
@@ -17,6 +19,7 @@ export interface ServerConfig {
   copilotDirectory: string;
   collaboration?: CollaborationConfig;
   isolatedTools?: IsolatedToolDefinition[];
+  pluginCatalog?: PluginManifest[];
   entra?: { tenantId: string; clientId: string; clientSecret: string };
 }
 
@@ -68,6 +71,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     copilotDirectory: resolve(database, "..", "copilot"),
     ...(env.OCTOPI_ISOLATED_TOOLS !== undefined ? {
       isolatedTools: isolatedToolsSchema.parse(JSON.parse(env.OCTOPI_ISOLATED_TOOLS)),
+    } : {}),
+    ...(env.OCTOPI_PLUGIN_CATALOG !== undefined ? {
+      pluginCatalog: pluginCatalogSchema.parse(JSON.parse(env.OCTOPI_PLUGIN_CATALOG)),
     } : {}),
     ...(env.OCTOPI_COLLABORATION_POLICY ? {
       collaboration: collaborationConfigSchema.parse(JSON.parse(env.OCTOPI_COLLABORATION_POLICY)),

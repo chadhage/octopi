@@ -23,6 +23,7 @@ const conversationAccessRow = z.object({
   ownerId: z.string(), workspaceId: z.string().nullable(), shared: z.number(), revision: z.number(),
   memberModeration: z.number().nullable(), member: z.number(), queued: z.number(),
   collaborativeHistory: z.number(), published: z.number(),
+  pluginRemoved: z.number(), personalPlugin: z.number(),
 });
 const agentRow = z.object({ id: z.string(), definition: z.string() });
 const idRow = z.object({ id: z.string() });
@@ -207,6 +208,7 @@ export class Collaboration {
     const row = this.db.prepare(`SELECT c.user_id AS ownerId,c.workspace_id AS workspaceId,c.shared,c.revision,
       c.member_moderation AS memberModeration,
       c.collaborative_history AS collaborativeHistory,
+      c.plugin_removed AS pluginRemoved,c.plugin_installation_id IS NOT NULL AS personalPlugin,
       EXISTS(SELECT 1 FROM workspace_agents a WHERE a.workspace_id=c.workspace_id AND a.id=c.agent_id) AS published,
       EXISTS(SELECT 1 FROM conversation_members m WHERE m.user_id=? AND m.conversation_id=c.id) AS member,
       (SELECT COUNT(*) FROM runs r WHERE r.conversation_id=c.id AND r.status='queued') AS queued
@@ -226,13 +228,21 @@ export class Collaboration {
       (memberModeration ?? rules?.memberModeration ?? this.policy.defaultMemberModeration) &&
       this.hasRole(userId, entraRoles.moderate));
     return { ...entry, scope, owner, memberModeration, canModerate,
-      readOnly: scope === "workspace" && !entry.published } as const;
+      personalPlugin: !!entry.personalPlugin, pluginRemoved: !!entry.pluginRemoved,
+      readOnly: !!entry.pluginRemoved || (scope === "workspace" && !entry.published) } as const;
   }
 
   requireConversation(userId: string, id: string) {
     const entry = this.conversation(userId, id);
     if (!entry) throw new HttpError(404, "Conversation not found.");
     return entry;
+  }
+
+  requireWritable(userId: string, id: string) {
+    const access = this.requireConversation(userId, id);
+    if (access.readOnly) throw new HttpError(409, `This conversation is read-only because ${
+      access.pluginRemoved ? "a plugin was removed" : "the team agent was unpublished"}.`);
+    return access;
   }
 
   private ownedConversation(userId: string, id: string) {
@@ -243,6 +253,7 @@ export class Collaboration {
 
   setConversationSharing(userId: string, id: string, shared: boolean, memberModeration?: boolean) {
     const access = this.ownedConversation(userId, id);
+    if (shared && access.personalPlugin) throw new HttpError(409, "Plugin conversations are personal.");
     if (access.scope === "workspace" && !shared) throw new HttpError(409, "Workspace conversations cannot be made private.");
     if (shared) this.requireScope(userId, access.scope === "workspace" ? "workspace" : "shared");
     this.validateRules({ memberModeration });

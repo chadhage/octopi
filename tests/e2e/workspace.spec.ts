@@ -206,6 +206,38 @@ test("unpublishing changes an open team chat to read-only without losing history
   await expect(page.getByRole("log").getByText("Keep this prompt in history", { exact: true })).toBeVisible();
 });
 
+test("a plugin installs a personal skill and an MCP tool, then removal preserves the chat", async ({ page, baseURL }) => {
+  if (!baseURL) throw new Error("Missing test base URL.");
+  await login(page);
+  const { fixture } = await makeConversation(page, baseURL);
+  await page.getByRole("button", { name: "Plugins", exact: true }).click();
+  await page.getByLabel("Import plugin package").setInputFiles({
+    name: "travel.octopi-plugin.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({
+      format: "octopi.plugin.v1", id: "travel", version: "1.0.0", name: "Travel",
+      skills: [{ id: "itinerary", name: "Itinerary", instructions: "Look up the travel note." }],
+      connections: [{ id: "notes", name: "Travel notes", url: fixture.mcpUrl, tools: ["read_workspace_note"] }],
+    })),
+  });
+  const preview = page.getByRole("dialog", { name: "Review Travel" });
+  await expect(preview.getByText(/MCP: Travel notes/)).toBeVisible();
+  await preview.getByRole("button", { name: "Install plugin" }).click();
+  await page.getByRole("button", { name: "Start skill: Itinerary" }).click();
+  const composer = page.getByRole("textbox", { name: "Message your agent" });
+  await composer.fill("Read my workspace note");
+  await page.getByRole("button", { name: "Send message" }).click();
+  await page.getByRole("button", { name: "Allow this call" }).click();
+  await expect(page.getByText(/The approved MCP tool returned your workspace note/)).toBeVisible();
+  const chat = page.url();
+  await page.getByRole("button", { name: "Plugins", exact: true }).click();
+  await page.getByRole("button", { name: "Remove Travel", exact: true }).click();
+  await page.getByRole("dialog", { name: "Remove Travel?" }).getByRole("button", { name: "Remove plugin" }).click();
+  await expect(page.getByText("No plugins installed.")).toBeVisible();
+  await page.goto(chat);
+  await expect(page.getByText(/Read-only: a plugin used by this conversation was removed/)).toBeVisible();
+  await expect(composer).toBeDisabled();
+  await expect(page.getByText(/The approved MCP tool returned your workspace note/)).toBeVisible();
+});
+
 test("denied tools do not execute and slow runs can be cancelled", async ({ page, baseURL }) => {
   if (!baseURL) throw new Error("Missing test base URL.");
   await login(page);

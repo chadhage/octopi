@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
-export const schemaVersion = 3;
+export const schemaVersion = 4;
 
 export function migrate(db: DatabaseSync) {
   const version = z.object({ user_version: z.number() }).parse(db.prepare("PRAGMA user_version").get()).user_version;
@@ -69,6 +69,21 @@ export function migrate(db: DatabaseSync) {
         SELECT 1 FROM runs r WHERE r.conversation_id=c.id AND r.submitted_by<>c.user_id
       );
       PRAGMA user_version = 3;
+    `);
+    if (version < 4) db.exec(`
+      CREATE TABLE plugin_installations (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        package_id TEXT NOT NULL, manifest TEXT NOT NULL CHECK(json_valid(manifest)),
+        UNIQUE(user_id,package_id)
+      );
+      CREATE TABLE plugin_connections (
+        installation_id TEXT NOT NULL REFERENCES plugin_installations(id) ON DELETE CASCADE,
+        connection_key TEXT NOT NULL, resource_id TEXT NOT NULL UNIQUE REFERENCES resources(id) ON DELETE CASCADE,
+        PRIMARY KEY(installation_id,connection_key)
+      );
+      ALTER TABLE conversations ADD COLUMN plugin_installation_id TEXT;
+      ALTER TABLE conversations ADD COLUMN plugin_removed INTEGER NOT NULL DEFAULT 0 CHECK(plugin_removed IN (0,1));
+      PRAGMA user_version = 4;
     `);
     db.exec("COMMIT");
   } catch (error) {
