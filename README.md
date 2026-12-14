@@ -23,6 +23,12 @@ Setup prompts for a password, generates an encryption key in the ignored `.env`
 file, and creates the account. Open **http://localhost:3000**.
 For local development, **http://127.0.0.1:3000** works as well.
 
+After pulling updates, stop the running Octopi server, run `npm run build`,
+then run `npm start` and reload the page. Rebuilding replaces files on disk
+but does not update the routes in a running Node process. If `/api/auth/mode`
+or `/api/plugins` returns 404 on an otherwise working local workspace, check
+that you restarted the server from the updated checkout.
+
 Enter and confirm a password of **12-1024 characters**. Input is hidden, so nothing
 appears while you type. Interactive setup retries short or mismatched passwords.
 Wait for `Account "admin" created.` before running `npm start`; unsuccessful setup

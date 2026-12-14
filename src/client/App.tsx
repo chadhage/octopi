@@ -75,7 +75,8 @@ function Login({ onLogin, mode }: { onLogin: (user: UserView) => void; mode: "st
 export function App() {
   const [user, setUser] = useState<UserView | null>(null);
   const [checking, setChecking] = useState(true);
-  const [authMode, setAuthMode] = useState<"standalone" | "entra">("standalone");
+  const [authMode, setAuthMode] = useState<"standalone" | "entra">();
+  const [startupError, setStartupError] = useState("");
   const [section, setSection] = useState<Section>("chat");
   const [providers, setProviders] = useState<ProviderView[]>([]);
   const [agents, setAgents] = useState<AgentView[]>([]);
@@ -126,16 +127,31 @@ export function App() {
     setLocalTools(t.tools); setPreferences(settings);
   }, []);
   useEffect(() => {
-    Promise.all([
-      api("/api/auth/mode", z.object({ mode: z.enum(["standalone", "entra"]) })).then(({ mode }) => setAuthMode(mode)),
-      api("/api/auth/me", z.object({ user: userViewSchema })).then((result) => setUser(result.user))
-        .catch((failure: unknown) => { if (!(failure instanceof ApiError && failure.status === 401)) throw failure; }),
-    ]).catch((failure: unknown) => setError(errorMessage(failure))).finally(() => setChecking(false));
+    let active = true;
+    void Promise.allSettled([
+      api("/api/auth/mode", z.object({ mode: z.enum(["standalone", "entra"]) })),
+      api("/api/auth/me", z.object({ user: userViewSchema })),
+    ]).then(([mode, account]) => {
+      if (!active) return;
+      if (mode.status === "fulfilled") setAuthMode(mode.value.mode);
+      if (account.status === "fulfilled") setUser(account.value.user);
+      if (mode.status === "rejected") {
+        const failure: unknown = mode.reason;
+        setStartupError(failure instanceof ApiError && (failure.status === 404 || failure.status === 401)
+          ? "This server did not provide the sign-in mode. Rebuild and restart Octopi, then reload this page."
+          : `Could not check the server's sign-in mode: ${errorMessage(failure)}`);
+      } else if (account.status === "rejected") {
+        const failure: unknown = account.reason;
+        if (!(failure instanceof ApiError && failure.status === 401)) setStartupError(errorMessage(failure));
+      }
+      setChecking(false);
+    });
     const unauthorized = () => { userId.current = null; setUser(null); };
     const connected = () => setOnline(navigator.onLine);
     window.addEventListener("octopi:unauthorized", unauthorized);
     window.addEventListener("online", connected); window.addEventListener("offline", connected);
     return () => {
+      active = false;
       window.removeEventListener("octopi:unauthorized", unauthorized);
       window.removeEventListener("online", connected); window.removeEventListener("offline", connected);
     };
@@ -210,9 +226,12 @@ export function App() {
   const currentLabel = sections.find((item) => item.id === section)?.label;
   const filtered = conversations.filter((item) => `${item.title} ${item.agentName}`.toLowerCase().includes(search.toLowerCase()));
   const probeProvider = providers.find((provider) => provider.id === probeProviderId);
+  const banner = error || startupError;
 
   if (checking) return <div className="boot-screen"><span className="brand-icon"><BrandMark /></span><LoaderCircle className="spin" size={20} /></div>;
-  if (!user) return <><Login mode={authMode} onLogin={(account) => { setSelectedId(conversationFromUrl()); setUser(account); }} />{error && <div className="login-global-error" role="alert">{error}</div>}</>;
+  if (!user) return <>{authMode && <Login mode={authMode} onLogin={(account) => {
+    setStartupError(""); setSelectedId(conversationFromUrl()); setUser(account);
+  }} />}{banner && <div className="login-global-error" role="alert">{banner}</div>}</>;
   return <div className="app-shell">
     <nav className="nav-rail" aria-label="Main navigation"><button className="rail-brand" aria-label="Octopi home" onClick={() => selectConversation(null)}><BrandMark /></button>
       <div className="rail-links">{enabledSections.map((item) => <button key={item.id} className={`rail-button ${section === item.id ? "active" : ""}`}
@@ -250,7 +269,8 @@ export function App() {
       <span className="cross-device-badge"><MonitorSmartphone size={15} />Cross-device ready</span><button className="topbar-user" onClick={() => navigate("account")}><span className="status-dot" />{user.username}</button>
     </header>
       {!online && <div className="offline-banner" role="status">You are offline. New requests need a connection; private API responses are not stored in the offline cache.</div>}
-      {error && <div className="global-error" role="alert"><CircleAlert size={16} /><span>{error}</span><button className="icon-button" aria-label="Dismiss error" onClick={() => setError("")}><X size={16} /></button></div>}
+      {banner && <div className="global-error" role="alert"><CircleAlert size={16} /><span>{banner}</span>
+        <button className="icon-button" aria-label="Dismiss error" onClick={() => { if (error) setError(""); else setStartupError(""); }}><X size={16} /></button></div>}
       <div className={`page-content ${section === "chat" ? "chat-content" : ""}`}>
         {section === "chat" && <ChatPanel key={user.id} conversationId={selectedId} agents={agents} hasProviders={providers.some((provider) => provider.hasKey)}
           hasVerifiedProvider={providers.some((provider) => provider.verification?.status === "verified")}
@@ -324,7 +344,7 @@ export function App() {
             </article>)}</div> : <EmptyState title="Give your agents a connection to the world" description="MCP servers can expose search, documents, databases, and actions. Credentials remain on your server." />}
           <div className="info-strip"><Globe size={18} /><div><strong>Your endpoints. Your boundaries.</strong><p>Custom model and MCP origins must be allowed by the server operator. Muse is configurable through a supported API protocol, not an assumed vendor integration.</p></div></div>
         </div>}
-        {section === "account" && <AccountPanel user={user} preferences={preferences} agents={agents}
+        {section === "account" && authMode && <AccountPanel user={user} preferences={preferences} agents={agents}
           collaboration={collaboration} workspaces={workspaces} authMode={authMode}
           onPreferences={(settings) => { setPreferences(settings); setDestinationOverride(undefined); }} onSignOut={signOut} />}
       </div>

@@ -115,6 +115,19 @@ it("startup and resource errors are visible, empty states stay navigable, and de
   expect(screen.getByRole("heading", { name: "Welcome to Octopi" })).toBeInTheDocument();
 });
 
+it.each([true, false])("a missing sign-in mode gives upgrade guidance (existing session: %s)", async (signedIn) => {
+  const { router } = workspace();
+  router.on("GET", "/api/auth/mode", failure(signedIn ? 404 : 401, "Not found."));
+  if (!signedIn) router.on("GET", "/api/auth/me", failure(401, "Sign in to continue."));
+  render(<App />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Rebuild and restart Octopi, then reload this page.");
+  expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeInTheDocument();
+  if (signedIn) {
+    await loaded();
+    expect(screen.getByRole("alert")).toHaveTextContent("Rebuild and restart Octopi");
+  }
+});
+
 it("agent CRUD, conversation creation/search, exports, and confirmed deletion stay wired to live API results", async () => {
   const { router, state } = workspace();
   render(<App />); await loaded();
