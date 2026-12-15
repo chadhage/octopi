@@ -66,7 +66,7 @@ if (import.meta.main) {
     if (existsSync(".env")) loadEnvFile(".env");
     const config = loadConfig();
     const { Store } = await import("./store.ts");
-    const store = new Store(config.database, config.encryptionKey);
+    const store = new Store(config.database, config.encryptionKey, config);
     try {
       store.createUser(username, await hashPassword(password));
       process.stdout.write(`Account "${username}" created. Run npm run build, then npm start.\n`);

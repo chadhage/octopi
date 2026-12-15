@@ -17,6 +17,7 @@ export interface ServerConfig {
   trustProxy: string | false;
   staticDirectory: string;
   copilotDirectory: string;
+  instanceId?: string;
   collaboration?: CollaborationConfig;
   isolatedTools?: IsolatedToolDefinition[];
   pluginCatalog?: PluginManifest[];
@@ -34,6 +35,7 @@ const collaborationConfigSchema = z.object({
   "Shared conversations must be allowed to make them the default.");
 export type CollaborationConfig = z.infer<typeof collaborationConfigSchema>;
 export const defaultCollaborationConfig = collaborationConfigSchema.parse({});
+export const instanceIdSchema = z.string().regex(/^[a-z][a-z0-9-]{0,39}$/, "Use a lower-case tenant ID (letters, digits and hyphens).");
 
 function origin(value: string): string {
   const url = new URL(value);
@@ -51,6 +53,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     throw new Error("Production requires an HTTPS OCTOPI_PUBLIC_ORIGIN.");
   }
   const database = env.OCTOPI_DATABASE ? resolve(env.OCTOPI_DATABASE) : resolve("data", "octopi.sqlite");
+  const instanceId = instanceIdSchema.optional().parse(env.OCTOPI_INSTANCE_ID);
+  if (instanceId && (!production || !env.OCTOPI_DATABASE)) {
+    throw new Error("Tenant instances require production HTTPS configuration and an explicit OCTOPI_DATABASE.");
+  }
   const authMode = z.enum(["standalone", "entra"]).parse(env.OCTOPI_AUTH_MODE ?? "standalone");
   if (authMode === "entra" && !publicOrigin.startsWith("https://") &&
     !["localhost", "127.0.0.1"].includes(new URL(publicOrigin).hostname)) {
@@ -69,6 +75,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     trustProxy: env.OCTOPI_TRUST_PROXY || false,
     staticDirectory: resolve("dist", "client"),
     copilotDirectory: resolve(database, "..", "copilot"),
+    ...(instanceId ? { instanceId } : {}),
     ...(env.OCTOPI_ISOLATED_TOOLS !== undefined ? {
       isolatedTools: isolatedToolsSchema.parse(JSON.parse(env.OCTOPI_ISOLATED_TOOLS)),
     } : {}),

@@ -118,7 +118,11 @@ export async function createApp(options: CreateAppOptions = {}) {
   });
   await app.register(rateLimit, { max: 240, timeWindow: "1 minute" });
 
+  const tenantHost = config.instanceId ? new URL(config.publicOrigin).host : undefined;
   app.addHook("onRequest", async (request, reply) => {
+    if (tenantHost && request.headers.host?.toLowerCase() !== tenantHost) {
+      throw new HttpError(421, "This host is not configured for this Octopi instance.");
+    }
     if (!request.url.startsWith("/api/")) return;
     reply.header("Cache-Control", "no-store");
     reply.header("X-Content-Type-Options", "nosniff");
@@ -134,8 +138,9 @@ export async function createApp(options: CreateAppOptions = {}) {
     const token = request.cookies[sessionCookie.name];
     const session = token ? store.getSession(token, config.entra?.tenantId) : undefined;
     if (session) {
-      request.user = { id: session.id, username: session.username };
-      request.sessionId = session.sessionId;
+      const { sessionId, ...user } = session;
+      request.user = user;
+      request.sessionId = sessionId;
     }
     if (pathname !== "/api/auth/login" && !session) {
       throw new HttpError(401, "Sign in to continue.");

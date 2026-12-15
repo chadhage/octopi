@@ -1,7 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
-export const schemaVersion = 4;
+export const schemaVersion = 5;
 
 export function migrate(db: DatabaseSync) {
   const version = z.object({ user_version: z.number() }).parse(db.prepare("PRAGMA user_version").get()).user_version;
@@ -84,6 +84,10 @@ export function migrate(db: DatabaseSync) {
       ALTER TABLE conversations ADD COLUMN plugin_installation_id TEXT;
       ALTER TABLE conversations ADD COLUMN plugin_removed INTEGER NOT NULL DEFAULT 0 CHECK(plugin_removed IN (0,1));
       PRAGMA user_version = 4;
+    `);
+    if (version < 5) db.exec(`
+      ALTER TABLE entra_identities ADD COLUMN profile TEXT CHECK(profile IS NULL OR json_valid(profile));
+      PRAGMA user_version = 5;
     `);
     db.exec("COMMIT");
   } catch (error) {

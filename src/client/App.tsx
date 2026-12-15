@@ -60,9 +60,18 @@ function Login({ onLogin, mode }: { onLogin: (user: UserView) => void; mode: "st
     </div><span className="login-footer">OCTOPI / AGENT HARNESS FRAMEWORK</span>
   </section><section className="login-form-area"><div className="login-card"><span className="eyebrow"><span className="status-dot" />YOUR PRIVATE WORKSPACE</span>
     <h2>Welcome to Octopi</h2><p>Sign in to pick up where you left off.</p>
-    {mode === "entra" ? <a className="button primary login-button"
-      href={`/api/auth/entra/start${conversationFromUrl() ? `?conversation=${conversationFromUrl()}` : ""}`}>
-      Sign in with Microsoft Entra <ArrowRight size={17} /></a> : <><form className="form-stack" onSubmit={(event) => { void submit(event); }}>
+    {mode === "entra" ? <form className="form-stack" onSubmit={(event) => {
+      event.preventDefault();
+      const email = new FormData(event.currentTarget).get("email");
+      if (typeof email !== "string" || !email) return;
+      const query = new URLSearchParams({ email });
+      const conversation = conversationFromUrl();
+      if (conversation) query.set("conversation", conversation);
+      window.location.assign(`/api/auth/entra/start?${query}`);
+    }}>
+      <Field label="Work email address"><input autoFocus type="email" name="email" autoComplete="username" required maxLength={254} /></Field>
+      <button type="submit" className="button primary login-button">Sign in with Microsoft Entra <ArrowRight size={17} /></button>
+    </form> : <><form className="form-stack" onSubmit={(event) => { void submit(event); }}>
       <Field label="Username"><input autoFocus autoComplete="username" required maxLength={80} value={username} onChange={(event) => setUsername(event.target.value)} /></Field>
       <Field label="Password"><input type="password" autoComplete="current-password" required maxLength={1_024} value={password} onChange={(event) => setPassword(event.target.value)} /></Field>
       {error && <p className="form-error" role="alert">{error}</p>}
@@ -232,16 +241,17 @@ export function App() {
   if (!user) return <>{authMode && <Login mode={authMode} onLogin={(account) => {
     setStartupError(""); setSelectedId(conversationFromUrl()); setUser(account);
   }} />}{banner && <div className="login-global-error" role="alert">{banner}</div>}</>;
+  const displayName = user.profile?.displayName ?? user.username;
   return <div className="app-shell">
     <nav className="nav-rail" aria-label="Main navigation"><button className="rail-brand" aria-label="Octopi home" onClick={() => selectConversation(null)}><BrandMark /></button>
       <div className="rail-links">{enabledSections.map((item) => <button key={item.id} className={`rail-button ${section === item.id ? "active" : ""}`}
         title={item.label} aria-label={item.label} aria-current={section === item.id ? "page" : undefined} onClick={() => navigate(item.id)}><item.icon size={21} /></button>)}</div>
-      <button className="user-avatar" title={user.username} aria-label="Your account" onClick={() => navigate("account")}>{user.username.slice(0, 1).toUpperCase()}</button>
+      <button className="user-avatar" title={displayName} aria-label="Your account" onClick={() => navigate("account")}>{displayName.slice(0, 1).toUpperCase()}</button>
     </nav>
     {drawer && <button className="drawer-overlay" aria-label="Close navigation" onClick={() => setDrawer(false)} />}
     <aside className={`workspace-sidebar ${drawer ? "open" : ""}`}>
       <div className="sidebar-brand">octopi<span>.</span><span className="version-badge">FRAMEWORK</span><button className="icon-button mobile-only" aria-label="Close menu" onClick={() => setDrawer(false)}><X size={18} /></button></div>
-      <div className="workspace-label"><span className="workspace-avatar">{user.username.slice(0, 1).toUpperCase()}</span><div><strong>Personal workspace</strong><small>{user.username}</small></div><ChevronRight size={15} /></div>
+      <div className="workspace-label"><span className="workspace-avatar">{displayName.slice(0, 1).toUpperCase()}</span><div><strong>Personal workspace</strong><small>{displayName}</small></div><ChevronRight size={15} /></div>
       <div className="new-conversation">
         {collaboration && (collaboration.shared || collaboration.workspaces || destinationValue !== "private") &&
           <DestinationSelect label="New conversation destination" value={destinationValue} options={collaboration} workspaces={workspaces}
@@ -266,7 +276,7 @@ export function App() {
     </aside>
     <main className="main-area"><header className="topbar"><button className="icon-button mobile-only" aria-label="Open menu" onClick={() => setDrawer(true)}><Menu size={21} /></button>
       <div className="breadcrumb"><span>Workspace</span><ChevronRight size={13} /><strong>{currentLabel}</strong></div>
-      <span className="cross-device-badge"><MonitorSmartphone size={15} />Cross-device ready</span><button className="topbar-user" onClick={() => navigate("account")}><span className="status-dot" />{user.username}</button>
+      <span className="cross-device-badge"><MonitorSmartphone size={15} />Cross-device ready</span><button className="topbar-user" onClick={() => navigate("account")}><span className="status-dot" />{displayName}</button>
     </header>
       {!online && <div className="offline-banner" role="status">You are offline. New requests need a connection; private API responses are not stored in the offline cache.</div>}
       {banner && <div className="global-error" role="alert"><CircleAlert size={16} /><span>{banner}</span>

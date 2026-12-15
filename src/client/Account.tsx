@@ -67,6 +67,7 @@ export function AccountPanel({ user, preferences, agents, onPreferences, onSignO
       </form>
     </section>
     {authMode === "entra" ? <section className="settings-card"><h2>Microsoft Entra sign-in</h2>
+      {user.profile?.email && <p>Organization email: {user.profile.email}</p>}
       <p className="muted small">Your organization manages your password and collaboration roles.</p></section> :
     <section className="settings-card"><h2>Password & security</h2><p className="muted small">Changing your password signs out all other devices.</p>
       <form className="form-stack" onSubmit={(event) => {

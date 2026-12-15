@@ -4,7 +4,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import {
-  agentSchema, connectionCheckSchema, conversationAgentSchema, mcpSchema, preferencesSchema, providerSchema, runEventSchema, runSummarySchema,
+  agentSchema, connectionCheckSchema, conversationAgentSchema, mcpSchema, preferencesSchema, providerSchema, runEventSchema, runSummarySchema, userProfileSchema,
 } from "../shared/contracts.ts";
 import type {
   AgentInput, AgentView, ChatMessageView, ConversationDestination, ConversationView, McpInput, McpView,
@@ -53,15 +53,51 @@ export class Store {
   readonly vault: Vault;
   readonly collaboration: Collaboration;
 
-  constructor(filename: string, key: Buffer, config?: Pick<ServerConfig, "entra" | "collaboration">) {
+  constructor(filename: string, key: Buffer, config?: Pick<ServerConfig, "entra" | "collaboration" | "instanceId">) {
     this.collaboration = new Collaboration(this, config?.entra?.tenantId, config?.collaboration);
     if (filename !== ":memory:") mkdirSync(dirname(filename), { recursive: true, mode: 0o700 });
     this.vault = new Vault(key);
     this.db = new DatabaseSync(filename);
+    try {
+      this.db.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
+      this.transaction(() => {
+        const instanceId = config?.instanceId;
+        const hasMetadata = this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='metadata'").get();
+        const bound = hasMetadata && this.db.prepare("SELECT value FROM metadata WHERE key='instance-id'").get();
+        if ((bound && bound.value !== instanceId) || (!bound && instanceId &&
+          this.db.prepare("SELECT 1 FROM sqlite_schema WHERE substr(name, 1, 7) <> 'sqlite_' LIMIT 1").get())) {
+          throw new Error("Database belongs to a different Octopi instance. Check the tenant configuration and volume.");
+        }
+        this.db.exec("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
+        const check = this.db.prepare("SELECT value FROM metadata WHERE key='vault-check'").get();
+        try {
+          if (check) {
+            const value = z.object({ value: z.string() }).parse(check).value;
+            if (this.vault.open(value, "octopi:vault-check") !== "octopi") throw new Error("Incorrect encryption key.");
+          } else if (bound) {
+            throw new Error("Missing encryption key marker.");
+          } else {
+            this.db.prepare("INSERT INTO metadata(key,value) VALUES ('vault-check',?)")
+              .run(this.vault.seal("octopi", "octopi:vault-check"));
+          }
+        } catch (error) {
+          throw new Error("Could not unlock the database. Verify OCTOPI_ENCRYPTION_KEY and restore the correct key.", { cause: error });
+        }
+        if (!bound && instanceId) {
+          this.db.prepare("INSERT INTO metadata(key,value) VALUES ('instance-id',?)").run(instanceId);
+        }
+      });
+      this.db.exec("PRAGMA journal_mode = WAL;");
+      this.initializeSchema();
+      migrate(this.db);
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  private initializeSchema() {
     this.db.exec(`
-      PRAGMA foreign_keys = ON;
-      PRAGMA journal_mode = WAL;
-      PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, password_hash TEXT NOT NULL
       );
@@ -108,22 +144,6 @@ export class Store {
         expires_at INTEGER NOT NULL, decision INTEGER
       );
     `);
-    this.db.exec("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
-    try {
-      const check = this.db.prepare("SELECT value FROM metadata WHERE key='vault-check'").get();
-      if (check) {
-        const value = z.object({ value: z.string() }).parse(check).value;
-        if (this.vault.open(value, "octopi:vault-check") !== "octopi") throw new Error("Incorrect encryption key.");
-      } else {
-        this.db.prepare("INSERT INTO metadata(key,value) VALUES ('vault-check',?)")
-          .run(this.vault.seal("octopi", "octopi:vault-check"));
-      }
-    } catch (error) {
-      this.db.close();
-      throw new Error("Could not unlock the database. Verify OCTOPI_ENCRYPTION_KEY and restore the correct key.", { cause: error });
-    }
-    try { migrate(this.db); }
-    catch (error) { this.db.close(); throw error; }
   }
 
   close() { this.db.close(); }
@@ -199,12 +219,16 @@ export class Store {
   }
 
   getSession(token: string, tenantId?: string) {
-    const row = this.db.prepare(`SELECT users.id, users.username, sessions.id AS sessionId
+    const row = this.db.prepare(`SELECT users.id, users.username, sessions.id AS sessionId,e.profile
       FROM sessions JOIN users ON users.id=sessions.user_id LEFT JOIN entra_identities e ON e.user_id=users.id
       WHERE token_hash=? AND expires_at>? AND e.tenant_id IS ? AND (? IS NULL OR
         EXISTS(SELECT 1 FROM json_each(e.roles) WHERE value=?))`)
       .get(sessionHash(token), Date.now(), tenantId ?? null, tenantId ?? null, entraRoles.user);
-    return row ? z.object({ id: z.string(), username: z.string(), sessionId: z.string() }).parse(row) : undefined;
+    if (!row) return undefined;
+    const { profile, ...session } = z.object({
+      id: z.string(), username: z.string(), sessionId: z.string(), profile: z.string().nullable(),
+    }).parse(row);
+    return { ...session, ...(profile === null ? {} : { profile: userProfileSchema.parse(JSON.parse(profile)) }) };
   }
 
   deleteSession(userId: string, id: string) {

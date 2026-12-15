@@ -50,7 +50,7 @@ test("a legacy database upgrades transactionally without losing credentials, his
   legacy.close();
   const store = new Store(filename, key);
   try {
-    assert.equal(store.schemaVersion, 4);
+    assert.equal(store.schemaVersion, 5);
     assert.equal(await verifyPassword(password, store.getUser(userId).passwordHash), true);
     assert.equal(store.getSession("legacy-fixture-session-token")?.id, userId);
     assert.equal(store.getProvider(userId, providerId).apiKey, "legacy-fixture-key");
@@ -90,6 +90,7 @@ test("v2 migration marks private chats with recorded collaborator turns", () => 
     db.exec(`
       CREATE TABLE conversations(id TEXT PRIMARY KEY,user_id TEXT,shared INTEGER,workspace_id TEXT);
       CREATE TABLE runs(conversation_id TEXT,submitted_by TEXT);
+      CREATE TABLE entra_identities(user_id TEXT PRIMARY KEY,tenant_id TEXT,object_id TEXT,roles TEXT);
       INSERT INTO conversations VALUES ('formerly-shared','owner',0,NULL),('always-private','owner',0,NULL),
         ('shared','owner',1,NULL),('team','owner',0,'workspace');
       INSERT INTO runs VALUES ('formerly-shared','member'),('always-private','owner');

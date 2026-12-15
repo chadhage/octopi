@@ -46,6 +46,19 @@ async function makeConversation(page: Page, baseURL: string, tools = false) {
   return { id, fixture, agentId };
 }
 
+test("organizational sign-in sends the work email and preserves the conversation link", async ({ page }) => {
+  const conversation = "12345678-1234-4234-8234-123456789abc";
+  await page.route("**/api/auth/mode", (route) => route.fulfill({ json: { mode: "entra" } }));
+  await page.route("**/api/auth/entra/start?*", (route) => route.fulfill({ body: "Sign-in fixture" }));
+  await page.goto(`/?conversation=${conversation}`);
+  await page.getByLabel("Work email address").fill("worker+octopi@example.test");
+  await page.getByRole("button", { name: "Sign in with Microsoft Entra" }).click();
+  await page.waitForURL("**/api/auth/entra/start?*");
+  const query = new URL(page.url()).searchParams;
+  expect(query.get("email")).toBe("worker+octopi@example.test");
+  expect(query.get("conversation")).toBe(conversation);
+});
+
 test("sign-in and session refresh work on both documented loopback addresses", async ({ browser, baseURL }) => {
   if (!baseURL) throw new Error("Missing test base URL.");
   for (const host of ["127.0.0.1", "localhost"]) {

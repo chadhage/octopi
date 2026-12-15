@@ -22,6 +22,7 @@
   ],
   "scripts": {
     "setup": "node --env-file-if-exists=.env src/server/setup.ts",
+    "tenant": "node src/server/tenants.ts",
     "dev": "node --env-file-if-exists=.env --watch src/server/index.ts",
     "dev:web": "vite --host 127.0.0.1",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.client.json && tsc -p tsconfig.test.json",

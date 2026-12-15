@@ -9,18 +9,23 @@ import { sessionHash } from "./crypto.ts";
 import { HttpError } from "./errors.ts";
 import type { Store } from "./store.ts";
 import { entraFlowCookieFor, sessionCookieFor } from "./auth-cookies.ts";
+import { organizationEmailSchema, userProfileSchema } from "../shared/contracts.ts";
 
 const path = "/api/auth/entra";
 const claimsSchema = z.object({
   tid: z.string().uuid().transform((value) => value.toLowerCase()),
   oid: z.string().uuid().transform((value) => value.toLowerCase()),
   exp: z.number().int(), preferred_username: z.string().trim().min(1).optional(),
+  name: z.unknown(), email: z.unknown(),
   roles: z.array(z.string()).default([]),
 });
 const flowSchema = z.object({ state: z.string(), nonce: z.string(), verifier: z.string(), returnTo: z.string() });
 type Claims = z.infer<typeof claimsSchema>;
 
 function provision(store: Store, claims: Claims) {
+  const displayName = userProfileSchema.shape.displayName.safeParse(claims.name).data ?? null;
+  const email = organizationEmailSchema.safeParse(claims.email).data ?? null;
+  const profile = displayName || email ? JSON.stringify({ displayName, email }) : null;
   return store.transaction(() => {
     const row = store.db.prepare("SELECT user_id AS id,roles FROM entra_identities WHERE tenant_id=? AND object_id=?")
       .get(claims.tid, claims.oid);
@@ -31,15 +36,16 @@ function provision(store: Store, claims: Claims) {
       if (previous.size !== current.size || [...current].some((role) => !previous.has(role))) {
         store.db.prepare("DELETE FROM sessions WHERE user_id=?").run(id);
       }
-      store.db.prepare("UPDATE entra_identities SET roles=? WHERE user_id=?").run(JSON.stringify(claims.roles), id);
+      store.db.prepare("UPDATE entra_identities SET roles=?,profile=? WHERE user_id=?")
+        .run(JSON.stringify(claims.roles), claims.roles.includes(entraRoles.user) ? profile : null, id);
       return store.getUser(id);
     }
     if (!claims.roles.includes(entraRoles.user)) throw new HttpError(403, "Your Entra account is not assigned the Octopi.User role.");
     const preferred = claims.preferred_username?.slice(0, 80);
     const username = preferred && !store.findUser(preferred) ? preferred : `entra-${randomUUID()}`;
     const user = store.createUser(username, "entra-only");
-    store.db.prepare("INSERT INTO entra_identities VALUES (?,?,?,?)")
-      .run(user.id, claims.tid, claims.oid, JSON.stringify(claims.roles));
+    store.db.prepare("INSERT INTO entra_identities(user_id,tenant_id,object_id,roles,profile) VALUES (?,?,?,?,?)")
+      .run(user.id, claims.tid, claims.oid, JSON.stringify(claims.roles), profile);
     return user;
   });
 }
@@ -64,7 +70,9 @@ export function registerEntra(app: FastifyInstance, store: Store, config: Server
   }).catch((error: unknown) => { discovery = undefined; throw error; });
 
   app.get(`${path}/start`, { config: { rateLimit: { max: 20, timeWindow: "1 minute" } } }, async (request, reply) => {
-    const { conversation } = z.object({ conversation: z.string().uuid().optional() }).parse(request.query);
+    const { conversation, email } = z.object({
+      conversation: z.string().uuid().optional(), email: organizationEmailSchema.optional(),
+    }).parse(request.query);
     const provider = await configuration().catch((error: unknown) => {
       request.log.warn({ error: error instanceof Error ? error.name : "Unknown error" }, "Entra discovery failed");
       throw new HttpError(503, "Microsoft Entra sign-in is temporarily unavailable.");
@@ -82,7 +90,8 @@ export function registerEntra(app: FastifyInstance, store: Store, config: Server
       .run(sessionHash(flow), state, nonce, verifier, returnTo, now + 600_000);
     reply.setCookie(cookie, flow, { ...cookieOptions, maxAge: 600 });
     return reply.redirect(oidc.buildAuthorizationUrl(provider, {
-      redirect_uri: redirect.href, scope: "openid profile", state, nonce,
+      redirect_uri: redirect.href, scope: "openid profile email", state, nonce,
+      ...(email ? { login_hint: email } : {}),
       code_challenge: challenge, code_challenge_method: "S256", response_mode: "query",
     }).href);
   });

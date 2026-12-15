@@ -115,6 +115,25 @@ it("startup and resource errors are visible, empty states stay navigable, and de
   expect(screen.getByRole("heading", { name: "Welcome to Octopi" })).toBeInTheDocument();
 });
 
+it("Entra sign-in asks for a work email and displays the authenticated organizational profile", async () => {
+  const { router } = workspace();
+  router.on("GET", "/api/auth/mode", { mode: "entra" })
+    .on("GET", "/api/auth/me", failure(401, "Not signed in"));
+  const { unmount } = render(<App />);
+  const email = await screen.findByLabelText("Work email address");
+  expect(email).toHaveAttribute("type", "email");
+  expect(email).toBeRequired();
+  expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+  unmount();
+  router.on("GET", "/api/auth/me", { user: {
+    id: "user-1", username: "fixture-user", profile: { displayName: "Directory Name", email: "work@example.test" },
+  } });
+  render(<App />);
+  expect(await screen.findByRole("button", { name: "Directory Name" })).toBeInTheDocument();
+  click("Your account");
+  expect(await screen.findByText("Organization email: work@example.test")).toBeInTheDocument();
+});
+
 it.each([true, false])("a missing sign-in mode gives upgrade guidance (existing session: %s)", async (signedIn) => {
   const { router } = workspace();
   router.on("GET", "/api/auth/mode", failure(signedIn ? 404 : 401, "Not found."));

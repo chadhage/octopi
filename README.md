@@ -181,6 +181,11 @@ against the configured tenant. No Microsoft Graph permissions are needed.
 Local password sign-in is disabled in Entra mode. Entra identities are keyed by
 tenant and object ID, never linked automatically by username or email. Users
 must sign in once before they can be added by their displayed Octopi username.
+Enter your work email on the sign-in page to prefill Microsoft's account prompt.
+Octopi uses the account that Microsoft actually authenticates, not the typed
+address, to select your workspace. It refreshes your display name and email
+from the verified ID token when those claims are available. No Microsoft Graph
+access is required. Standalone sign-in still uses a local username and password.
 When a new validated ID token shows a role change, Octopi revokes the account's
 previous sessions. This is not continuous revocation; Octopi sessions expire
 no later than their ID token. HTTPS users must sign in again when upgrading
@@ -502,6 +507,65 @@ mode, initialize an account using `node dist/server/setup.js --username admin`
 in the same configured container/volume. In Entra mode, supply the encryption
 key and Entra settings; assigned users are provisioned when they sign in.
 Do not copy `.env` into the image.
+
+### Isolated customer tenants
+
+Provision one Octopi deployment per customer rather than sharing an Octopi
+database across customers. Each deployment gets a dedicated HTTPS hostname,
+container, Docker network, data volume and encryption key. Accounts, sessions,
+conversations, team workspaces, run history, Copilot state, agents, providers,
+MCP connections and plugin installs are stored separately. A managed tenant
+rejects requests for a different hostname and will not open a database already
+initialized for another instance or for an unmanaged deployment.
+
+On a trusted Docker host with Compose v2, build the image once and reserve a
+unique tenant ID, hostname and available loopback port for each customer:
+
+```powershell
+docker build -t octopi:local .
+npm run tenant -- create --id acme --hostname acme.example.com --port 8301
+npm run tenant -- create --id contoso --hostname contoso.example.com --port 8302
+npm run tenant -- list
+```
+
+`create` writes a Compose file; it does not start containers or configure
+DNS, TLS or routing. Use the returned `file` path. For standalone accounts:
+
+```powershell
+docker compose -f .octopi-tenants/acme.compose.json up -d
+docker compose -f .octopi-tenants/acme.compose.json exec octopi node dist/server/setup.js --username admin
+```
+
+For Entra sign-in, pass `--entra-tenant DIRECTORY_ID --entra-client APP_ID`
+when creating that tenant. Use a single-tenant Entra app registration with
+`https://<tenant-hostname>/api/auth/entra/callback` as its web redirect URI,
+assign the required Octopi app roles, and inject that app's
+`OCTOPI_ENTRA_CLIENT_SECRET` into the Compose command's environment using your
+secret manager. Do not run local account setup for an Entra tenant.
+
+Point each hostname's DNS at your HTTPS reverse proxy. Configure a distinct
+TLS virtual host for each tenant and route it only to that tenant's loopback
+port (for example, `acme.example.com` to `127.0.0.1:8301`). Preserve the original
+`Host` header, disable buffering for server-sent events, and reject unknown
+hostnames instead of forwarding them to a default tenant. Before onboarding,
+verify each public hostname reaches only its intended deployment.
+
+Keep one private operator registry per Docker host (default `.octopi-tenants`,
+overridable with `--registry`) and check port availability outside Octopi too.
+The registry contains encryption keys: restrict directory and file permissions
+(Windows ACLs on Windows), and never commit, publish or share Compose files.
+After an interrupted provisioning operation, remove a leftover `.provision.lock`
+only after confirming that no provisioning command is active. Back up each
+tenant's data and key separately, preserving its instance ID and Compose
+configuration for restore. Do not remove its data volume when restarting or
+updating a deployment.
+
+Use separate provider and MCP credentials and external resource scopes for
+each customer. Containers on one host still trust the host administrator,
+kernel and reverse proxy. Use dedicated VMs or hosts and enforce separate
+network and storage policies when those components must also be isolated.
+The per-tenant key protects stored credentials; use encrypted storage and
+backups if transcripts and other application data require encryption at rest.
 
 ### Operational boundaries
 

@@ -15,6 +15,7 @@ test("Entra OIDC requires one-use PKCE, validated ID tokens, and tenant app role
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const keys = { keys: [{ ...publicKey.export({ format: "jwk" }), use: "sig", alg: "RS256", kid: "fixture" }] };
   let roles: string[] = [entraRoles.user];
+  let displayName = "Alice Example";
   let nonce: string | null = null;
   let challenge: string | null = null;
   let signingKey = privateKey;
@@ -39,7 +40,7 @@ test("Entra OIDC requires one-use PKCE, validated ID tokens, and tenant app role
     const token = [
       { alg: "RS256", kid: "fixture" },
       { iss: issuer, aud: clientId, sub: "fixture-subject", tid: tenantId, oid: objectId, nonce,
-        preferred_username: "alice", roles, exp: expires, iat: expires - 300 },
+        preferred_username: "alice", name: displayName, email: "alice@example.test", roles, exp: expires, iat: expires - 300 },
     ].map((value) => Buffer.from(JSON.stringify(value)).toString("base64url")).join(".");
     return Response.json({
       token_type: "Bearer", access_token: "local-fixture-token",
@@ -57,8 +58,11 @@ test("Entra OIDC requires one-use PKCE, validated ID tokens, and tenant app role
   assert.equal((await request(local.cookie, "GET", "/api/auth/me")).statusCode, 401);
   assert.equal((await request("", "POST", "/api/auth/login", { username: "alice", password })).statusCode, 403);
   const chatId = randomUUID();
-  async function start() {
-    const response = await app.inject(`/api/auth/entra/start?conversation=${chatId}`);
+  assert.equal((await app.inject("/api/auth/entra/start?email=invalid")).statusCode, 400);
+  async function start(email?: string) {
+    const query = new URLSearchParams({ conversation: chatId });
+    if (email) query.set("email", email);
+    const response = await app.inject(`/api/auth/entra/start?${query}`);
     assert.equal(response.statusCode, 302, response.body);
     const authorize = new URL(z.string().parse(response.headers.location));
     const cookie = response.cookies.find((item) => item.name === "__Host-octopi_entra_flow");
@@ -67,6 +71,8 @@ test("Entra OIDC requires one-use PKCE, validated ID tokens, and tenant app role
     assert.equal(cookie.path, "/");
     assert.equal(cookie.domain, undefined);
     assert.equal(authorize.searchParams.get("code_challenge_method"), "S256");
+    assert.equal(authorize.searchParams.get("login_hint"), email ?? null);
+    assert.equal(authorize.searchParams.get("scope"), "openid profile email");
     challenge = authorize.searchParams.get("code_challenge");
     nonce = authorize.searchParams.get("nonce");
     const state = z.string().parse(authorize.searchParams.get("state"));
@@ -83,7 +89,7 @@ test("Entra OIDC requires one-use PKCE, validated ID tokens, and tenant app role
   const invalidSignature = await start();
   assert.equal((await request(invalidSignature.cookie, "GET", invalidSignature.pathname)).statusCode, 401);
   signingKey = privateKey;
-  const flow = await start();
+  const flow = await start("hint+other@example.test");
   assert.equal((await request(flow.cookie.replace("__Host-", ""), "GET", flow.pathname)).statusCode, 400);
   const signedIn = await request(flow.cookie, "GET", flow.pathname);
   assert.equal(signedIn.statusCode, 302, signedIn.body);
@@ -102,15 +108,21 @@ test("Entra OIDC requires one-use PKCE, validated ID tokens, and tenant app role
   const cookie = `${session.name}=${session.value}`;
   const identity = store.getSession(session.value, tenantId);
   assert.ok(identity && identity.id !== local.user.id);
+  const me = await request(cookie, "GET", "/api/auth/me");
+  assert.deepEqual(me.json().user.profile, { displayName: "Alice Example", email: "alice@example.test" });
   assert.equal((await request(cookie.replace("__Host-", ""), "GET", "/api/auth/me")).statusCode, 401);
   assert.equal((await request(cookie, "POST", "/api/workspaces", { name: "Denied" })).statusCode, 403);
   roles = [entraRoles.user, entraRoles.collaborate];
+  displayName = "Alice Updated";
   const permitted = await start();
   const upgraded = await request(permitted.cookie, "GET", permitted.pathname);
   assert.equal(upgraded.statusCode, 302);
   const granted = upgraded.cookies.find((item) => item.name === session.name);
   assert.ok(granted);
   const grantedCookie = `${granted.name}=${granted.value}`;
+  const updatedUser = (await request(grantedCookie, "GET", "/api/auth/me")).json().user;
+  assert.equal(updatedUser.id, identity.id);
+  assert.equal(updatedUser.profile.displayName, "Alice Updated");
   assert.equal((await request(cookie, "GET", "/api/auth/me")).statusCode, 401);
   const index = await request(grantedCookie, "GET", "/api/conversations");
   assert.equal(z.object({ collaboration: collaborationOptionsSchema }).parse(index.json()).collaboration.workspaces, true);

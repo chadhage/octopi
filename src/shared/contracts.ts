@@ -97,7 +97,7 @@ export const preferencesSchema = z.object({
 });
 export type Preferences = z.infer<typeof preferencesSchema>;
 
-export interface UserView { id: string; username: string }
+export interface UserView { id: string; username: string; profile?: z.infer<typeof userProfileSchema> | undefined }
 export interface ConversationView {
   id: string;
   agentId: string;
@@ -136,7 +136,9 @@ export interface ConversationDetail {
   activeRun: RunView | null;
 }
 
-export const userViewSchema = z.object({ id: z.string(), username: z.string() });
+export const organizationEmailSchema = z.string().trim().max(254).email();
+export const userProfileSchema = z.object({ displayName: z.string().trim().min(1).max(200).nullable(), email: organizationEmailSchema.nullable() });
+export const userViewSchema = z.object({ id: z.string(), username: z.string(), profile: userProfileSchema.optional() });
 export const providerViewSchema = providerSchema.omit({ apiKey: true }).extend({
   id: z.string(), hasKey: z.boolean(), revision: z.string().optional(), verification: connectionCheckSchema.nullable().optional(),
 });
