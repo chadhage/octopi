@@ -84,6 +84,10 @@ runtime or Module Federation.
 
 ## Extending a feature
 
+See the [pluggable architecture diagram](./octopi-pluggable-architecture.excalidraw)
+for the differences between runtime-loaded features, code-wired model adapters,
+and operator-configured tools and identity.
+
 1. Define a versioned mount contract and API.
 2. Implement the microapp without importing shell internals or another feature.
 3. Assign one service ownership of its state and resource authorization.
