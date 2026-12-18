@@ -31,16 +31,18 @@ async function walk(directory) {
 }
 
 const allSource = await walk(path.join(root, "src"));
+const isBrowserSource = (file) => ["client", "shell", "features"].some((directory) =>
+  file.startsWith(path.join(root, "src", directory) + path.sep));
 const typeOnly = [];
 const backendExpected = [];
-for (const file of allSource.filter((file) => /\.(ts|tsx|js)$/.test(file) && !file.includes(`${path.sep}client${path.sep}`))) {
+for (const file of allSource.filter((file) => /\.(ts|tsx|js)$/.test(file) && !isBrowserSource(file))) {
   if (file === path.join(root, "src", "shared", "templates.ts")) continue;
   const contents = await readFile(file, "utf8");
   const emitted = (file.endsWith(".js") ? contents : stripTypeScriptTypes(contents, { mode: "transform" })).trim();
   if (!emitted || emitted === "export {};") typeOnly.push(path.relative(root, file));
   else backendExpected.push(file);
 }
-const uiExpected = allSource.filter((file) => file.includes(`${path.sep}client${path.sep}`) && /\.(ts|tsx|js)$/.test(file));
+const uiExpected = allSource.filter((file) => isBrowserSource(file) && /\.(ts|tsx|js)$/.test(file));
 uiExpected.push(path.join(root, "src", "shared", "templates.ts"));
 const siteExpected = (await walk(path.join(root, "docs"))).filter((file) => file.endsWith(".js"));
 const native = parseLcov(await readFile(path.join(output, "node", "lcov.info"), "utf8"), root);
@@ -53,7 +55,7 @@ const web = webMap.files().map((file) => {
 });
 const areas = [
   { name: "Runtime/API/CLI", expected: backendExpected, files: backend },
-  { name: "React UI and PWA", expected: uiExpected, files: web.filter((file) => uiExpected.includes(file.file)) },
+  { name: "Composite UI and retained UI regressions", expected: uiExpected, files: web.filter((file) => uiExpected.includes(file.file)) },
   { name: "Microsite JavaScript", expected: siteExpected, files: web.filter((file) => siteExpected.includes(file.file)) },
 ];
 const failures = areas.flatMap((area) => checkCoverage(area.name, area.expected, area.files));

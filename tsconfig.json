@@ -21,5 +21,5 @@
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src/core/**/*.ts", "src/server/**/*.ts", "src/shared/**/*.ts"]
+  "include": ["src/core/**/*.ts", "src/server/**/*.ts", "src/shared/**/*.ts", "src/platform/**/*.ts", "src/telemetry.ts"]
 }

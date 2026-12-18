@@ -2,18 +2,18 @@ FROM node:22-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
-COPY tsconfig.json tsconfig.client.json vite.config.ts ./
+COPY tsconfig.json ./
 COPY src ./src
-RUN npm run build
+RUN npx tsc
 
 FROM node:22-bookworm-slim
 WORKDIR /app
 ENV NODE_ENV=production
-ENV OCTOPI_HOST=0.0.0.0
+ENV HOST=0.0.0.0
+ENV PORT=3000
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev && mkdir -p /app/data && chown node:node /app/data
+RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 USER node
-VOLUME ["/app/data"]
 EXPOSE 3000
-CMD ["node", "dist/server/index.js"]
+CMD ["node", "--import", "./dist/telemetry.js", "dist/platform/index.js"]

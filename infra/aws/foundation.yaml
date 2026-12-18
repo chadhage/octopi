@@ -1,0 +1,423 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Octopi native foundation - private RDS, private tasks, HTTPS edge and static CDN.
+Parameters:
+  Name:
+    Type: String
+    Default: octopi
+    AllowedPattern: '[a-z][a-z0-9-]{2,19}'
+  CertificateArn:
+    Type: String
+    AllowedPattern: 'arn:aws[a-z-]*:acm:.*'
+    Description: Existing ACM certificate in this stack region covering ApiDomain.
+  ApiDomain:
+    Type: String
+  WebDomain:
+    Type: String
+  WebCertificateArn:
+    Type: String
+    AllowedPattern: 'arn:aws[a-z-]*:acm:us-east-1:.*'
+    Description: Existing ACM certificate in us-east-1 covering WebDomain.
+  HostedZoneId:
+    Type: AWS::Route53::HostedZone::Id
+  DatabaseClass:
+    Type: String
+    Default: db.t4g.small
+  DatabaseEngineVersion:
+    Type: String
+    AllowedPattern: '16\.[0-9]+(\.[0-9]+)?'
+    Description: Currently available PostgreSQL 16 minor, resolved regionally by Deploy.ps1.
+Resources:
+  EncryptionKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      EnableKeyRotation: true
+      PendingWindowInDays: 30
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { AWS: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:root' }
+            Action: kms:*
+            Resource: '*'
+          - Effect: Allow
+            Principal: { Service: !Sub 'logs.${AWS::Region}.amazonaws.com' }
+            Action: [kms:Encrypt, kms:Decrypt, kms:ReEncrypt*, kms:GenerateDataKey*, kms:DescribeKey]
+            Resource: '*'
+            Condition:
+              ArnEquals:
+                kms:EncryptionContext:aws:logs:arn: !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/${Name}/octopi'
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.40.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+  PublicA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: false
+  PublicB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.1.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: false
+  PrivateA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.10.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      MapPublicIpOnLaunch: false
+  PrivateB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.40.11.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      MapPublicIpOnLaunch: false
+  PublicRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  PublicDefault:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+  PublicRouteA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PublicA, RouteTableId: !Ref PublicRoutes }
+  PublicRouteB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PublicB, RouteTableId: !Ref PublicRoutes }
+  NatIp:
+    Type: AWS::EC2::EIP
+    DependsOn: GatewayAttachment
+    Properties: { Domain: vpc }
+  Nat:
+    Type: AWS::EC2::NatGateway
+    Properties: { AllocationId: !GetAtt NatIp.AllocationId, SubnetId: !Ref PublicA }
+  PrivateRoutes:
+    Type: AWS::EC2::RouteTable
+    Properties: { VpcId: !Ref Vpc }
+  PrivateDefault:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRoutes
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref Nat
+  PrivateRouteA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PrivateA, RouteTableId: !Ref PrivateRoutes }
+  PrivateRouteB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: { SubnetId: !Ref PrivateB, RouteTableId: !Ref PrivateRoutes }
+  EdgeSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Public HTTPS only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { Description: Public HTTPS gateway, IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0 }
+  TasksSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Private Octopi tasks
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { Description: ALB to gateway, IpProtocol: tcp, FromPort: 3000, ToPort: 3000, SourceSecurityGroupId: !Ref EdgeSecurityGroup }
+  TaskMesh:
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !Ref TasksSecurityGroup
+      Description: Private service discovery mesh
+      SourceSecurityGroupId: !Ref TasksSecurityGroup
+      IpProtocol: tcp
+      FromPort: 3000
+      ToPort: 3000
+  DatabaseSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: PostgreSQL only from Octopi tasks
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - { Description: PostgreSQL from private tasks, IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref TasksSecurityGroup }
+  DatabaseSubnets:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: Private PostgreSQL subnets
+      SubnetIds: [!Ref PrivateA, !Ref PrivateB]
+  DatabaseParameters:
+    Type: AWS::RDS::DBParameterGroup
+    Properties:
+      Description: Require encrypted PostgreSQL connections
+      Family: postgres16
+      Parameters: { rds.force_ssl: '1', ssl_min_protocol_version: TLSv1.2 }
+  Database:
+    Type: AWS::RDS::DBInstance
+    DeletionPolicy: Snapshot
+    UpdateReplacePolicy: Snapshot
+    Properties:
+      Engine: postgres
+      EngineVersion: !Ref DatabaseEngineVersion
+      DBInstanceClass: !Ref DatabaseClass
+      AllocatedStorage: '30'
+      MaxAllocatedStorage: 200
+      StorageType: gp3
+      StorageEncrypted: true
+      KmsKeyId: !GetAtt EncryptionKey.Arn
+      MasterUsername: octopiadmin
+      ManageMasterUserPassword: true
+      MasterUserSecret: { KmsKeyId: !GetAtt EncryptionKey.Arn }
+      EnableIAMDatabaseAuthentication: true
+      MonitoringInterval: 60
+      MonitoringRoleArn: !GetAtt DatabaseMonitoringRole.Arn
+      DBSubnetGroupName: !Ref DatabaseSubnets
+      DBParameterGroupName: !Ref DatabaseParameters
+      VPCSecurityGroups: [!Ref DatabaseSecurityGroup]
+      PubliclyAccessible: false
+      MultiAZ: true
+      BackupRetentionPeriod: 14
+      DeletionProtection: true
+      AutoMinorVersionUpgrade: true
+      CopyTagsToSnapshot: true
+      EnableCloudwatchLogsExports: [postgresql, upgrade]
+  DatabaseMonitoringRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: monitoring.rds.amazonaws.com }, Action: sts:AssumeRole }]
+      ManagedPolicyArns: [!Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole']
+  WorkspacePassword:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Workspace database owner password
+      KmsKeyId: !GetAtt EncryptionKey.Arn
+      GenerateSecretString: { PasswordLength: 40, ExcludePunctuation: true }
+  ExecutionPassword:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: Execution database owner password
+      KmsKeyId: !GetAtt EncryptionKey.Arn
+      GenerateSecretString: { PasswordLength: 40, ExcludePunctuation: true }
+  DatabaseCa:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Description: AWS RDS root bundle for verified PostgreSQL TLS
+      KmsKeyId: !GetAtt EncryptionKey.Arn
+  Repository:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Ref Name
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration: { ScanOnPush: true }
+      EncryptionConfiguration: { EncryptionType: KMS, KmsKey: !GetAtt EncryptionKey.Arn }
+      EmptyOnDelete: false
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterSettings: [{ Name: containerInsights, Value: enabled }]
+  Namespace:
+    Type: AWS::ServiceDiscovery::PrivateDnsNamespace
+    Properties: { Name: !Sub '${Name}.internal', Vpc: !Ref Vpc }
+  Logs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties: { LogGroupName: !Sub '/${Name}/octopi', RetentionInDays: 30, KmsKeyId: !GetAtt EncryptionKey.Arn }
+  LoadBalancer:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    DependsOn: [GatewayAttachment, AccessLogsPolicy]
+    Properties:
+      Type: application
+      Scheme: internet-facing
+      Subnets: [!Ref PublicA, !Ref PublicB]
+      SecurityGroups: [!Ref EdgeSecurityGroup]
+      LoadBalancerAttributes:
+        - { Key: idle_timeout.timeout_seconds, Value: '600' }
+        - { Key: routing.http.drop_invalid_header_fields.enabled, Value: 'true' }
+        - { Key: routing.http.desync_mitigation_mode, Value: strictest }
+        - { Key: access_logs.s3.enabled, Value: 'true' }
+        - { Key: access_logs.s3.bucket, Value: !Ref AccessLogs }
+  TargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      VpcId: !Ref Vpc
+      TargetType: ip
+      Port: 3000
+      Protocol: HTTP
+      HealthCheckPath: /health
+      TargetGroupAttributes:
+        - { Key: deregistration_delay.timeout_seconds, Value: '60' }
+  Listener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref LoadBalancer
+      Port: 443
+      Protocol: HTTPS
+      Certificates: [{ CertificateArn: !Ref CertificateArn }]
+      SslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+      DefaultActions: [{ Type: forward, TargetGroupArn: !Ref TargetGroup }]
+  GatewayDns:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref ApiDomain
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt LoadBalancer.DNSName
+        HostedZoneId: !GetAtt LoadBalancer.CanonicalHostedZoneID
+  WebBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerEnforced }] }
+      BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }] }
+      VersioningConfiguration: { Status: Enabled }
+      LoggingConfiguration:
+        DestinationBucketName: !Ref AccessLogs
+        LogFilePrefix: web/
+  AccessLogs:
+    Type: AWS::S3::Bucket
+    # checkov:skip=CKV_AWS_18:Terminal access-log sink; logging this bucket into itself creates an unbounded logging loop.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration: { BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true }
+      OwnershipControls: { Rules: [{ ObjectOwnership: BucketOwnerPreferred }] }
+      BucketEncryption: { ServerSideEncryptionConfiguration: [{ ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 } }] }
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules: [{ Id: expire-logs, Status: Enabled, ExpirationInDays: 90, NoncurrentVersionExpiration: { NoncurrentDays: 90 } }]
+  AccessLogsPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref AccessLogs
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: logdelivery.elasticloadbalancing.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub '${AccessLogs.Arn}/AWSLogs/${AWS::AccountId}/*'
+            Condition: { StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId } }
+          - Effect: Allow
+            Principal: { Service: logging.s3.amazonaws.com }
+            Action: s3:PutObject
+            Resource: !Sub '${AccessLogs.Arn}/web/*'
+            Condition: { StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }, ArnLike: { 'aws:SourceArn': !GetAtt WebBucket.Arn } }
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt AccessLogs.Arn, !Sub '${AccessLogs.Arn}/*']
+            Condition: { Bool: { 'aws:SecureTransport': false } }
+  OriginAccess:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    # checkov:skip=CKV_AWS_68:CDN serves public static assets only; API is a separate authenticated HTTPS ALB. Add an edge WAF in us-east-1 when the threat model/budget requires it.
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        DefaultRootObject: index.html
+        Aliases: [!Ref WebDomain]
+        Logging:
+          Bucket: !GetAtt AccessLogs.DomainName
+          Prefix: cloudfront/
+          IncludeCookies: false
+        Origins:
+          - Id: web
+            DomainName: !GetAtt WebBucket.RegionalDomainName
+            OriginAccessControlId: !Ref OriginAccess
+            S3OriginConfig: { OriginAccessIdentity: '' }
+        DefaultCacheBehavior:
+          TargetOriginId: web
+          ViewerProtocolPolicy: redirect-to-https
+          Compress: true
+          AllowedMethods: [GET, HEAD, OPTIONS]
+          CachedMethods: [GET, HEAD]
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+        ViewerCertificate:
+          AcmCertificateArn: !Ref WebCertificateArn
+          SslSupportMethod: sni-only
+          MinimumProtocolVersion: TLSv1.2_2021
+        CustomErrorResponses:
+          - { ErrorCode: 403, ResponseCode: 200, ResponsePagePath: /index.html, ErrorCachingMinTTL: 0 }
+          - { ErrorCode: 404, ResponseCode: 200, ResponsePagePath: /index.html, ErrorCachingMinTTL: 0 }
+  WebBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref WebBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudfront.amazonaws.com }
+            Action: s3:GetObject
+            Resource: !Sub '${WebBucket.Arn}/*'
+            Condition: { StringEquals: { 'AWS:SourceArn': !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}' } }
+          - Effect: Deny
+            Principal: '*'
+            Action: s3:*
+            Resource: [!GetAtt WebBucket.Arn, !Sub '${WebBucket.Arn}/*']
+            Condition: { Bool: { 'aws:SecureTransport': false } }
+  WebDns:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref WebDomain
+      Type: A
+      AliasTarget:
+        DNSName: !GetAtt Distribution.DomainName
+        HostedZoneId: Z2FDTNDATAQYW2
+Outputs:
+  Vpc: { Value: !Ref Vpc, Export: { Name: !Sub '${AWS::StackName}-Vpc' } }
+  PrivateSubnets: { Value: !Join [',', [!Ref PrivateA, !Ref PrivateB]], Export: { Name: !Sub '${AWS::StackName}-PrivateSubnets' } }
+  TasksSecurityGroup: { Value: !Ref TasksSecurityGroup, Export: { Name: !Sub '${AWS::StackName}-TasksSecurityGroup' } }
+  Cluster: { Value: !Ref Cluster, Export: { Name: !Sub '${AWS::StackName}-Cluster' } }
+  NamespaceId: { Value: !Ref Namespace, Export: { Name: !Sub '${AWS::StackName}-NamespaceId' } }
+  NamespaceName: { Value: !Sub '${Name}.internal', Export: { Name: !Sub '${AWS::StackName}-NamespaceName' } }
+  Logs: { Value: !Ref Logs, Export: { Name: !Sub '${AWS::StackName}-Logs' } }
+  DatabaseHost: { Value: !GetAtt Database.Endpoint.Address, Export: { Name: !Sub '${AWS::StackName}-DatabaseHost' } }
+  DatabaseAdminSecret: { Value: !GetAtt Database.MasterUserSecret.SecretArn, Export: { Name: !Sub '${AWS::StackName}-DatabaseAdminSecret' } }
+  WorkspacePassword: { Value: !Ref WorkspacePassword, Export: { Name: !Sub '${AWS::StackName}-WorkspacePassword' } }
+  ExecutionPassword: { Value: !Ref ExecutionPassword, Export: { Name: !Sub '${AWS::StackName}-ExecutionPassword' } }
+  DatabaseCa: { Value: !Ref DatabaseCa, Export: { Name: !Sub '${AWS::StackName}-DatabaseCa' } }
+  TargetGroup: { Value: !Ref TargetGroup, Export: { Name: !Sub '${AWS::StackName}-TargetGroup' } }
+  Repository: { Value: !GetAtt Repository.RepositoryUri }
+  GatewayUrl: { Value: !Sub 'https://${ApiDomain}' }
+  WebOrigin: { Value: !Sub 'https://${WebDomain}' }
+  WebBucket: { Value: !Ref WebBucket }
+  DistributionId: { Value: !Ref Distribution }
+  SecretKey: { Value: !GetAtt EncryptionKey.Arn, Export: { Name: !Sub '${AWS::StackName}-SecretKey' } }
+  RepositoryArn: { Value: !GetAtt Repository.Arn, Export: { Name: !Sub '${AWS::StackName}-RepositoryArn' } }

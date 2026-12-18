@@ -1,0 +1,204 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Reusable Octopi Fargate service or one-shot bootstrap/migration task.
+Parameters:
+  Foundation: { Type: String }
+  Service:
+    Type: String
+    AllowedValues: [gateway, composition, workspace, execution, worker, bootstrap, migrate-workspace, migrate-execution]
+  Image:
+    Type: String
+    AllowedPattern: '.+@sha256:[a-f0-9]{64}'
+  RuntimeSource1: { Type: String }
+  RuntimeSource2: { Type: String, Default: '' }
+  WebOrigin: { Type: String }
+  OidcIssuer: { Type: String }
+  OidcAudience: { Type: String }
+  OidcClientId: { Type: String }
+  OidcScope: { Type: String, Default: 'openid profile' }
+  OpenaiSecretArn: { Type: String, Default: '' }
+  AnthropicSecretArn: { Type: String, Default: '' }
+  McpSecretArn: { Type: String, Default: '' }
+Conditions:
+  Gateway: !Equals [!Ref Service, gateway]
+  Worker: !Equals [!Ref Service, worker]
+  Workspace: !Or [!Equals [!Ref Service, workspace], !Equals [!Ref Service, migrate-workspace]]
+  Execution: !Or [!Equals [!Ref Service, execution], !Equals [!Ref Service, worker], !Equals [!Ref Service, migrate-execution]]
+  Database: !Or [!Condition Workspace, !Condition Execution]
+  Bootstrap: !Equals [!Ref Service, bootstrap]
+  Migration: !Or [!Equals [!Ref Service, migrate-workspace], !Equals [!Ref Service, migrate-execution]]
+  Operation: !Or [!Condition Bootstrap, !Condition Migration]
+  LongRunning: !Not [!Condition Operation]
+  Discoverable: !And [!Condition LongRunning, !Not [!Condition Gateway], !Not [!Condition Worker]]
+  HasOpenai: !And [!Condition Worker, !Not [!Equals [!Ref OpenaiSecretArn, '']]]
+  HasAnthropic: !And [!Condition Worker, !Not [!Equals [!Ref AnthropicSecretArn, '']]]
+  HasMcp: !And [!Condition Worker, !Not [!Equals [!Ref McpSecretArn, '']]]
+Resources:
+  ExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: sts:AssumeRole }]
+      Policies:
+        - PolicyName: PullImageAndWriteLogs
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage]
+                Resource: { 'Fn::ImportValue': !Sub '${Foundation}-RepositoryArn' }
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub
+                  - 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${Group}:log-stream:${Service}/*'
+                  - Group: { 'Fn::ImportValue': !Sub '${Foundation}-Logs' }
+              - Effect: Allow
+                Action: kms:Decrypt
+                Resource: { 'Fn::ImportValue': !Sub '${Foundation}-SecretKey' }
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'secretsmanager.${AWS::Region}.amazonaws.com'
+        - PolicyName: ReadOnlySelectedSecrets
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource:
+                  - Fn::ImportValue: !Sub '${Foundation}-DatabaseCa'
+                  - !If [Workspace, { 'Fn::ImportValue': !Sub '${Foundation}-WorkspacePassword' }, !Ref 'AWS::NoValue']
+                  - !If [Execution, { 'Fn::ImportValue': !Sub '${Foundation}-ExecutionPassword' }, !Ref 'AWS::NoValue']
+                  - !If [Bootstrap, { 'Fn::ImportValue': !Sub '${Foundation}-WorkspacePassword' }, !Ref 'AWS::NoValue']
+                  - !If [Bootstrap, { 'Fn::ImportValue': !Sub '${Foundation}-ExecutionPassword' }, !Ref 'AWS::NoValue']
+                  - !If [Bootstrap, { 'Fn::ImportValue': !Sub '${Foundation}-DatabaseAdminSecret' }, !Ref 'AWS::NoValue']
+                  - !If [HasOpenai, !Ref OpenaiSecretArn, !Ref 'AWS::NoValue']
+                  - !If [HasAnthropic, !Ref AnthropicSecretArn, !Ref 'AWS::NoValue']
+                  - !If [HasMcp, !Ref McpSecretArn, !Ref 'AWS::NoValue']
+  TaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement: [{ Effect: Allow, Principal: { Service: ecs-tasks.amazonaws.com }, Action: sts:AssumeRole }]
+  Task:
+    Type: AWS::ECS::TaskDefinition
+    Properties:
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '512'
+      Memory: '1024'
+      RuntimePlatform: { CpuArchitecture: X86_64, OperatingSystemFamily: LINUX }
+      ExecutionRoleArn: !GetAtt ExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: octopi
+          Image: !Ref Image
+          Essential: true
+          ReadonlyRootFilesystem: true
+          StopTimeout: 120
+          Command: [node, '--input-type=module', '-e', !Sub "await import('data:text/javascript;base64,${RuntimeSource1}${RuntimeSource2}')"]
+          PortMappings: [{ ContainerPort: 3000, Name: http, Protocol: tcp, AppProtocol: http }]
+          Environment:
+            - Name: SERVICE
+              Value: !If [Operation, migrate, !Ref Service]
+            - { Name: PORT, Value: '3000' }
+            - { Name: HOST, Value: 0.0.0.0 }
+            - { Name: NODE_ENV, Value: production }
+            - { Name: WEB_ORIGIN, Value: !Ref WebOrigin }
+            - { Name: OIDC_ISSUER, Value: !Ref OidcIssuer }
+            - { Name: OIDC_AUDIENCE, Value: !Ref OidcAudience }
+            - { Name: OIDC_CLIENT_ID, Value: !Ref OidcClientId }
+            - { Name: OIDC_SCOPE, Value: !Ref OidcScope }
+            - Name: MIGRATION_TARGET
+              Value: !If [Workspace, workspace, execution]
+            - Name: BOOTSTRAP_DATABASES
+              Value: !If [Bootstrap, 'true', 'false']
+            - Name: DATABASE_HOST
+              Value: { 'Fn::ImportValue': !Sub '${Foundation}-DatabaseHost' }
+            - Name: COMPOSITION_URL
+              Value: !Sub
+                - 'http://composition.${Namespace}:3000'
+                - Namespace: { 'Fn::ImportValue': !Sub '${Foundation}-NamespaceName' }
+            - Name: WORKSPACE_URL
+              Value: !Sub
+                - 'http://workspace.${Namespace}:3000'
+                - Namespace: { 'Fn::ImportValue': !Sub '${Foundation}-NamespaceName' }
+            - Name: EXECUTION_URL
+              Value: !Sub
+                - 'http://execution.${Namespace}:3000'
+                - Namespace: { 'Fn::ImportValue': !Sub '${Foundation}-NamespaceName' }
+          Secrets:
+            - !If
+              - Database
+              - Name: DATABASE_PASSWORD
+                ValueFrom: !If [Workspace, { 'Fn::ImportValue': !Sub '${Foundation}-WorkspacePassword' }, { 'Fn::ImportValue': !Sub '${Foundation}-ExecutionPassword' }]
+              - !Ref AWS::NoValue
+            - !If
+              - Bootstrap
+              - Name: DATABASE_ADMIN_PASSWORD
+                ValueFrom: !Sub
+                  - '${Secret}:password::'
+                  - Secret: { 'Fn::ImportValue': !Sub '${Foundation}-DatabaseAdminSecret' }
+              - !Ref AWS::NoValue
+            - !If [Bootstrap, { Name: WORKSPACE_PASSWORD, ValueFrom: { 'Fn::ImportValue': !Sub '${Foundation}-WorkspacePassword' } }, !Ref 'AWS::NoValue']
+            - !If [Bootstrap, { Name: EXECUTION_PASSWORD, ValueFrom: { 'Fn::ImportValue': !Sub '${Foundation}-ExecutionPassword' } }, !Ref 'AWS::NoValue']
+            - Name: DATABASE_SSL_CA_PEM
+              ValueFrom: { 'Fn::ImportValue': !Sub '${Foundation}-DatabaseCa' }
+            - !If [HasOpenai, { Name: OPENAI_API_KEY, ValueFrom: !Ref OpenaiSecretArn }, !Ref 'AWS::NoValue']
+            - !If [HasAnthropic, { Name: ANTHROPIC_API_KEY, ValueFrom: !Ref AnthropicSecretArn }, !Ref 'AWS::NoValue']
+            - !If [HasMcp, { Name: MCP_SERVERS_JSON, ValueFrom: !Ref McpSecretArn }, !Ref 'AWS::NoValue']
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: { 'Fn::ImportValue': !Sub '${Foundation}-Logs' }
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: !Ref Service
+          HealthCheck: !If
+            - Operation
+            - !Ref AWS::NoValue
+            - !If
+              - Worker
+              - !Ref AWS::NoValue
+              - Command: [CMD, node, '-e', "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+                Interval: 30
+                Timeout: 5
+                Retries: 3
+                StartPeriod: 60
+  Discovery:
+    Type: AWS::ServiceDiscovery::Service
+    Condition: Discoverable
+    Properties:
+      Name: !Ref Service
+      NamespaceId: { 'Fn::ImportValue': !Sub '${Foundation}-NamespaceId' }
+      DnsConfig: { DnsRecords: [{ Type: A, TTL: 10 }], RoutingPolicy: MULTIVALUE }
+      HealthCheckCustomConfig: { FailureThreshold: 1 }
+  ServiceResource:
+    Type: AWS::ECS::Service
+    Condition: LongRunning
+    Properties:
+      Cluster: { 'Fn::ImportValue': !Sub '${Foundation}-Cluster' }
+      TaskDefinition: !Ref Task
+      LaunchType: FARGATE
+      PlatformVersion: LATEST
+      DesiredCount: 1
+      EnableExecuteCommand: false
+      DeploymentConfiguration:
+        MinimumHealthyPercent: 100
+        MaximumPercent: 200
+        DeploymentCircuitBreaker: { Enable: true, Rollback: true }
+      NetworkConfiguration:
+        AwsvpcConfiguration:
+          AssignPublicIp: DISABLED
+          Subnets: !Split [',', { 'Fn::ImportValue': !Sub '${Foundation}-PrivateSubnets' }]
+          SecurityGroups: [{ 'Fn::ImportValue': !Sub '${Foundation}-TasksSecurityGroup' }]
+      ServiceRegistries: !If [Discoverable, [{ RegistryArn: !GetAtt Discovery.Arn }], !Ref 'AWS::NoValue']
+      LoadBalancers: !If
+        - Gateway
+        - [{ ContainerName: octopi, ContainerPort: 3000, TargetGroupArn: { 'Fn::ImportValue': !Sub '${Foundation}-TargetGroup' } }]
+        - !Ref AWS::NoValue
+      HealthCheckGracePeriodSeconds: !If [Gateway, 90, !Ref 'AWS::NoValue']
+Outputs:
+  TaskDefinition: { Value: !Ref Task }

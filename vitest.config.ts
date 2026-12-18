@@ -12,7 +12,7 @@ export default defineConfig({
     restoreMocks: true,
     coverage: {
       provider: "v8",
-      include: ["src/client/**/*.{ts,tsx,js}", "src/shared/templates.ts", "docs/*.js"],
+      include: ["src/client/**/*.{ts,tsx,js}", "src/shell/**/*.ts", "src/features/**/*.ts", "src/shared/templates.ts", "docs/*.js"],
       reporter: ["text", "json", "lcov", "html"],
       reportsDirectory: "coverage/web",
     },

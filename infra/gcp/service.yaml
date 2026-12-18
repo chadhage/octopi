@@ -1,0 +1,23 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: __NAME__
+  annotations:
+    run.googleapis.com/ingress: __INGRESS__
+    run.googleapis.com/invoker-iam-disabled: "__INVOKER_DISABLED__"
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "__MAX_INSTANCES__"
+        run.googleapis.com/cpu-throttling: "false"
+        run.googleapis.com/startup-cpu-boost: "true"
+        run.googleapis.com/network-interfaces: '[{"network":"__NETWORK__","subnetwork":"__SUBNET__"}]'
+        run.googleapis.com/vpc-access-egress: all-traffic
+        run.googleapis.com/container-dependencies: '__DEPENDENCIES__'
+    spec:
+      serviceAccountName: __IDENTITY__
+      containerConcurrency: 40
+      timeoutSeconds: 600
+      containers: __CONTAINERS__

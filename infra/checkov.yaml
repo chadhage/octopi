@@ -1,0 +1,10 @@
+skip-check:
+  # Approved starter uses authenticated Basic ACR, not private-endpoint Premium.
+  # No database or Key Vault data plane is public. Revisit for enterprise landing zones.
+  - CKV_AZURE_139
+  # Defender image scanning is a subscription-level paid control; not silently enabled here.
+  # Scan the immutable digest in CI before invoking any release script.
+  - CKV_AZURE_163
+  # ACR content trust/quarantine needs an image verification/promotion pipeline, not merely a flag.
+  # Enabling quarantine without that pipeline makes fresh deployments unpullable.
+  - CKV_AZURE_166

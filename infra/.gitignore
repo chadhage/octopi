@@ -1,0 +1,4 @@
+.generated/
+*.parameters.local.json
+azure/main.json
+azure/modules/*.json
