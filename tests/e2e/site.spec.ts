@@ -68,7 +68,7 @@ test("the phone layout respects explicit theme, closes navigation on Escape/link
   await expect(menu).toHaveAttribute("aria-expanded", "false");
   await expect(menu).toBeFocused();
   await menu.click();
-  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "What", exact: true }).click();
+  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Architecture", exact: true }).click();
   await expect(menu).toHaveAttribute("aria-expanded", "false");
   expect(new URL(page.url()).hash).toBe("#what");
   const size = await page.evaluate(() => ({ content: document.documentElement.scrollWidth, viewport: document.documentElement.clientWidth }));

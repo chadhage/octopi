@@ -28,11 +28,16 @@ Optional `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, and `MCP_SERVERS_JSON` belong in
 
 PowerShell 7.2+, Node/npm, Docker (unless supplying an existing image digest), provider CLIs and an authenticated operator are prerequisites. Run from the repository root.
 
+For Entra, configure the **API** app registration to issue v2 access tokens
+(`api.requestedAccessTokenVersion` = `2` in its Microsoft Graph app manifest).
+Use the API application (client) ID GUID for the audience and its application
+ID URI for the delegated scope. The SPA has a separate client ID.
+
 ```powershell
 # OIDC configuration shared by the examples (use your actual registration).
 $auth = @{
   OidcIssuer = "https://login.microsoftonline.com/$TenantId/v2.0"
-  OidcAudience = "api://$ApiApplicationId"
+  OidcAudience = $ApiApplicationId
   OidcClientId = $SpaApplicationId
   OidcScope = "openid profile api://$ApiApplicationId/access_as_user"
 }

@@ -59,13 +59,14 @@ export class ExecutionStore {
     [randomUUID(), ...owner(principal), JSON.stringify(agent), agent.name])).rows[0]!;
   }
   async detail(principal: Principal, id: string) {
-    const conversation = (await this.db.query<Conversation & { messages: Message[] }>(
-      `SELECT ${conversationColumns},messages FROM platform_conversations WHERE id=$1 AND issuer=$2 AND subject=$3`,
+    const conversation = (await this.db.query<Conversation & { messages: Message[]; activeRun: Run | null }>(
+      `SELECT ${conversationColumns},messages,
+        (SELECT row_to_json(active) FROM (SELECT ${runColumns} FROM platform_runs r
+          WHERE r.conversation_id=c.id AND r.status IN ('queued','running')) active) AS "activeRun"
+        FROM platform_conversations c WHERE id=$1 AND issuer=$2 AND subject=$3`,
       [id, ...owner(principal)])).rows[0];
     if (!conversation) throw new HttpError(404, "Conversation not found");
-    const activeRun = (await this.db.query<Run>(`SELECT ${runColumns} FROM platform_runs r
-      WHERE r.conversation_id=$1 AND r.status IN ('queued','running')`, [id])).rows[0] ?? null;
-    const { messages, ...dto } = conversation;
+    const { messages, activeRun, ...dto } = conversation;
     return { conversation: dto, messages: recoverHistory(messages), activeRun,
       approvals: activeRun ? await this.approvals(activeRun.id) : [] };
   }

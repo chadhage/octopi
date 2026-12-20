@@ -378,6 +378,40 @@ describe("platform conversations microapp", () => {
     cleanup();
     expect(host).toBeEmptyDOMElement();
   });
+  it("reuses an unacknowledged turn ID without deduplicating a later intentional send", async () => {
+    const host = container();
+    const ids: string[] = [];
+    const run = { id: "run-1", status: "completed", error: null };
+    const request = vi.fn(async (path: string, init?: RequestInit) => {
+      if (path === "/conversations") return { conversations: [conversation("one")] };
+      if (path.endsWith("/turns")) {
+        ids.push(JSON.parse(String(init?.body)).requestId);
+        if (ids.length === 1) throw new Error("Response lost");
+        return { run };
+      }
+      if (path.startsWith("/runs/")) return { run, approvals: [] };
+      return { conversation: conversation("one"), messages: [], activeRun: null, approvals: [] };
+    });
+    const cleanup = mountConversations(host, context(request));
+    await waitFor(() => expect(host).toHaveTextContent("Chat one"));
+    fireEvent.click(getByRole(host, "button", { name: "Chat one" }));
+    const send = getByRole(host, "button", { name: "Send message" });
+    const message = getByLabelText(host, "Message");
+    await waitFor(() => expect(send).toBeEnabled());
+    fireEvent.input(message, { target: { value: "Hello" } });
+    fireEvent.submit(send.closest("form")!);
+    await waitFor(() => expect(host).toHaveTextContent("Response lost"));
+    expect(message).toHaveValue("Hello");
+    fireEvent.submit(send.closest("form")!);
+    await waitFor(() => expect(host).toHaveTextContent("Run completed"));
+    expect(ids).toHaveLength(2);
+    expect(ids[1]).toBe(ids[0]);
+    fireEvent.input(message, { target: { value: "Hello" } });
+    fireEvent.submit(send.closest("form")!);
+    await waitFor(() => expect(ids).toHaveLength(3));
+    expect(ids[2]).not.toBe(ids[1]);
+    cleanup();
+  });
   it("retrieves a terminal run after it leaves activeRun so failures are not lost", async () => {
     const host = container();
     let finished = false;

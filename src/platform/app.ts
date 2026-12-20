@@ -204,6 +204,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
           while (!signal.aborted) {
             // Revalidate expiration/signature during long-lived connections.
             await authenticate(request);
+            // Terminal status and its event commit together. Read events after observing status.
+            const run = await store.run(principal, id);
             const events = await store.events(id, after);
             for (const event of events) {
               const accepted = reply.raw.write(`id: ${event.id}\nevent: run\ndata: ${JSON.stringify(event)}\n\n`);
@@ -215,7 +217,6 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
                 ]);
               }
             }
-            const run = await store.run(principal, id);
             if (events.length < 200 && terminal(run.status)) break;
             if (!events.length) reply.raw.write(": heartbeat\n\n");
             if (events.length < 200) await delay(750, undefined, { signal });

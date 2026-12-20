@@ -14,6 +14,7 @@ import { oidcAuthentication, HttpError } from "../src/platform/auth.ts";
 import { configuration, databaseUrl, originFetch } from "../src/platform/config.ts";
 import { executionMigration, postgres, workspaceMigration } from "../src/platform/db.ts";
 import type { Database } from "../src/platform/db.ts";
+import type { QueryResultRow } from "pg";
 import { ExecutionStore, recoverHistory } from "../src/platform/store.ts";
 import { backendFor, executeClaim, runWorker } from "../src/platform/worker.ts";
 import type { PlatformAgent } from "../src/platform/contracts.ts";
@@ -393,6 +394,50 @@ test("PostgreSQL: owner isolation, atomic turns, durable worker completion, leas
       const replay = await execution.inject({ url: `/api/execution/runs/${apiClaim.id}/events`,
         headers: { ...headers, "last-event-id": String((await store.events(apiClaim.id, 0)).at(-1)!.id) } });
       assert.equal(replay.body, "");
+
+    const platformDb = db;
+    let afterRead: { matches: RegExp; complete: () => Promise<void> } | undefined;
+    const racingDb: Database = {
+      ...platformDb,
+      async query<R extends QueryResultRow>(text: string, values?: unknown[]) {
+        const result = await platformDb.query<R>(text, values);
+        if (afterRead?.matches.test(text)) {
+          const { complete } = afterRead;
+          afterRead = undefined;
+          await complete();
+        }
+        return result;
+      },
+    };
+    const racingStore = new ExecutionStore(racingDb);
+    const raceConversation = await store.create(alice, agent);
+    const pending = await store.turn(alice, raceConversation.id, "race detail", randomUUID());
+    const detailClaim = (await store.claim())!;
+    afterRead = { matches: /,messages\b/, complete: async () => {
+      await store.checkpoint(detailClaim, [{ role: "assistant", content: "Final reply" }]);
+      await store.finish(detailClaim, "completed");
+    } };
+    const snapshot = await racingStore.detail(alice, raceConversation.id);
+    assert.equal(snapshot.activeRun?.id, pending.id);
+    assert.deepEqual(snapshot.messages, []);
+    const finishedSnapshot = await racingStore.detail(alice, raceConversation.id);
+    assert.equal(finishedSnapshot.activeRun, null);
+    assert.equal(finishedSnapshot.messages.at(-1)?.content, "Final reply");
+
+    await store.turn(alice, raceConversation.id, "race stream", randomUUID());
+    const streamClaim = (await store.claim())!;
+    const eventCursor = (await store.events(streamClaim.id, 0)).at(-1)!.id;
+    const racingExecution = await buildApp({
+      config: configuration({ ...env, SERVICE: "execution", WORKSPACE_URL: workspaceUrl }),
+      db: racingDb, logger: false, authenticate: async () => alice,
+    });
+    apps.push(racingExecution);
+    afterRead = { matches: /FROM platform_events/, complete: () => store.finish(streamClaim, "completed") };
+    const racingStream = await racingExecution.inject({
+      url: `/api/execution/runs/${streamClaim.id}/events?after=${eventCursor}`,
+    });
+    assert.equal(racingStream.statusCode, 200);
+    assert.match(racingStream.body, /"status":"completed"/);
 });
 
 test("idle worker shutdown resolves without a rejected polling timer", async () => {

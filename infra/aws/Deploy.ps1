@@ -46,10 +46,6 @@ function Run-Operation([string] $TaskDefinition, [hashtable] $FoundationOutputs)
     } | ConvertTo-Json -Depth 10 -Compress
     $networkFile = Join-Path $generated "aws-$PID-network.json"
     try {
-        if (-not $DatabaseEngineVersion) {
-            $DatabaseEngineVersion = aws rds describe-db-engine-versions --region $Region --engine postgres --engine-version 16 --default-only --query 'DBEngineVersions[0].EngineVersion' --output text
-            if (-not $DatabaseEngineVersion -or $DatabaseEngineVersion -eq 'None') { throw 'No PostgreSQL 16 default minor found in this region; provide DatabaseEngineVersion explicitly.' }
-        }
         $network | Set-Content $networkFile
         $started = aws ecs run-task --region $Region --cluster $FoundationOutputs.Cluster --task-definition $TaskDefinition --launch-type FARGATE --platform-version LATEST --network-configuration "file://$networkFile" --output json | ConvertFrom-Json
         if ($started.failures.Count -or -not $started.tasks.Count) { throw 'ECS operation could not start' }
@@ -64,6 +60,13 @@ function Run-Operation([string] $TaskDefinition, [hashtable] $FoundationOutputs)
     } finally { Remove-Item $networkFile -Force -ErrorAction SilentlyContinue }
 }
 try {
+    if (-not $DatabaseEngineVersion) {
+        $DatabaseEngineVersion = aws rds describe-db-engine-versions --region $Region --engine postgres --engine-version 16 --default-only --query 'DBEngineVersions[0].EngineVersion' --output text
+        if ($LASTEXITCODE) { throw 'Could not resolve the regional RDS PostgreSQL 16 default.' }
+    }
+    if ($DatabaseEngineVersion -notmatch '^16\.[0-9]+(\.[0-9]+)?$') {
+        throw 'No valid PostgreSQL 16 minor version selected; provide a supported DatabaseEngineVersion explicitly.'
+    }
     $response = Invoke-WebRequest "https://truststore.pki.rds.amazonaws.com/$Region/$Region-bundle.pem"
     $ca = if ($response.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($response.Content) } else { [string]$response.Content }
     if ($ca -notmatch 'BEGIN CERTIFICATE') { throw 'RDS CA bundle download failed' }

@@ -1,6 +1,7 @@
 {
   "name": "@octopi/harness",
   "version": "0.1.0",
+  "license": "MIT",
   "description": "A composable agent workspace with independent services and native multi-cloud deployments.",
   "type": "module",
   "engines": {

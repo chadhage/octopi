@@ -111,3 +111,16 @@ it("copies actual setup commands, restores the label, and gives usable failure g
   expect(site.copy).toBeEnabled();
   expect(warning).toHaveBeenCalledWith("Could not copy the Octopi setup commands.", denied);
 });
+
+it("keeps the microsite setup commands in sync with the README and starts only after configuration", () => {
+  const page = new DOMParser().parseFromString(markup, "text/html");
+  const readme = readFileSync(new FileURL("../../README.md", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  const quickStart = readme.split("## Quick start")[1]?.split("### 2. Create a local sign-in")[0];
+  const blocks = [...(quickStart ?? "").matchAll(/```powershell\n([\s\S]+?)\n```/g)].map(([, commands]) => commands);
+  const setup = page.querySelector("#setup-commands")?.textContent?.trim();
+  const start = page.querySelector("#start-command")?.textContent?.trim();
+  expect(setup).toContain("Copy-Item .env.platform.example .env.platform");
+  expect(setup).not.toContain("start.ps1");
+  expect(start).toContain("-EnvironmentFile .env.platform");
+  expect([setup, start]).toEqual(blocks);
+});

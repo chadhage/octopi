@@ -32,6 +32,7 @@ export function mount(element: HTMLElement, context: FeatureContext) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let run: Run | null = null;
   let pendingTurn = false;
+  const retryKeys = new Map<string, string>();
   let listVersion = 0;
   let detailVersion = 0;
   let pollFailures = 0;
@@ -182,13 +183,17 @@ export function mount(element: HTMLElement, context: FeatureContext) {
     if (!text) throw new Error("Enter a message.");
     const version = generation;
     const id = selected;
+    const retryKey = JSON.stringify([id, text]);
+    const requestId = retryKeys.get(retryKey) ?? crypto.randomUUID();
+    retryKeys.set(retryKey, requestId);
     pendingTurn = true;
     updateControls();
     try {
       const result = await request<{ run: Run }>(`/conversations/${encodeURIComponent(id)}/turns`, {
         method: "POST",
-        body: JSON.stringify({ input: text, requestId: crypto.randomUUID() }),
+        body: JSON.stringify({ input: text, requestId }),
       }, true);
+      if (retryKeys.get(retryKey) === requestId) retryKeys.delete(retryKey);
       if (disposed || version !== generation) return;
       input.input.value = "";
       run = result.run;
